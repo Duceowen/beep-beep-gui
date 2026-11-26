@@ -43,6 +43,9 @@ class Location:
         self.interdiction_win = False
         # True when someone interdicted you; Submitted is explicit on that journal event.
         self.interdiction_self = False
+        # Wall-clock time of the last outgoing interdiction that failed. The drop-out
+        # that follows is not shared with anyone from the supercruise instance.
+        self.interdiction_failed_ts = None
         self.jump_backup = {}
         self._jump_company = {}
         self._jump_company_pending = False
@@ -320,6 +323,8 @@ _RETURN_MET_GAP_SECONDS = 900.0
 _LEAVE_MEMORY_SECONDS = 600.0
 _WING_JOIN_SILENCE_SECONDS = 20.0
 _INTERDICTION_WINDOW_SECONDS = 60.0
+# A failed interdiction drops you out of supercruise within seconds. Past this, ignore it.
+_FAILED_INTERDICTION_DROP_SECONDS = 30.0
 _SUPERCRUISE_DROP_GRACE_SECONDS = 12.0
 # The leave snapshot silences re-lists only this long after you enter supercruise.
 # A commander who reappears after that is treated as a new arrival and beeps.
@@ -1268,6 +1273,15 @@ class CommanderHistoryManager:
             self._last_journal_event = event
             self._last_journal_ts = timestamp if isinstance(timestamp, str) else None
 
+    def take_journal_event(self, event, timestamp=None) -> bool:
+        """Record the event. Return False if it is an older mid-session replay and must not change state."""
+        event_at = _journal_time(timestamp)
+        last_at = _journal_time(self._last_journal_ts)
+        if event_at is not None and last_at is not None and event_at < last_at:
+            return False
+        self.note_last_journal(event, timestamp)
+        return True
+
     def _elapsed_fields(self, cmdr_id) -> dict:
         """Seconds since the timing events the windows depend on. Logging only; never gates a beep."""
         out = {}
@@ -1648,6 +1662,10 @@ class CommanderHistoryManager:
             # EDMC sends a synthesized StartUp when it starts while the game runs. The restored list is still valid.
             self._skip_start_event = False
             return
+        if (self.machine.pending or self.machine.jump_open) and getattr(self, "_pending_hyperspace", False):
+            # A mid-jump StartUp/load replay must not clear the witchspace hold or the instance.
+            log.info("Ignoring StartUp/load reset during an open hyperspace jump")
+            return
         if _journal_time(timestamp) is not None and _journal_time(timestamp) == self._session_start:
             # The same game session (EDMC restarted): keep the list. The game re-lists everyone
             # already here, so stay quiet for a short window from now, not from the old journal time.
@@ -1718,7 +1736,13 @@ class CommanderHistoryManager:
         self._finish_open_jump(hyperspace=True)
 
     def release_stale_pending(self) -> None:
-        """Commit a jump that has been staging longer than the short bound."""
+        """Commit a jump that has been staging longer than the short bound.
+
+        Hyperspace stays pending until FSDJump. A 5 s timeout would announce
+        people in witchspace (Severus Serventus, 25 Nov 2026).
+        """
+        if getattr(self, "_pending_hyperspace", False):
+            return
         if not self.machine.pending_expired():
             return
         self._finish_open_jump(
@@ -3461,10 +3485,16 @@ class CommanderHistoryManager:
             self.machine.note_killed(resolved)
         log.info("Kill recorded for %s", victim)
 
+    def note_quiet_drop(self) -> None:
+        """The next drop-out (within the quiet window) is a new instance: no arrival beeps."""
+        location.interdiction_failed_ts = time.time()
+
     def note_escape(self, name) -> None:
+
         """A failed interdiction: the target is no longer with you, so drop them from the list.
 
         Like a kill, they are announced again only when they come back after the respawn window."""
+        self.note_quiet_drop()
         if not isinstance(name, str) or not name.strip():
             return
         key = name_key(name)
@@ -3487,29 +3517,26 @@ class CommanderHistoryManager:
         log.info("Interdiction target %s got away", name)
 
     def remember_leave_snapshot(self) -> None:
-        """Entering supercruise: recently-heard people count as already here.
+        """Entering supercruise: people in the instance you are leaving stay silent.
 
-        The game re-lists commanders who were with you; those must stay silent.
-        Only people heard within the last 10 minutes are kept — not every key in
-        the visit map. That way a sticky here-after-quiet entry cannot silence a
-        real supercruise arrival (Mossyone / ColonelPanic class of misses).
+        The game re-lists commanders who were with you in normal space; those
+        must stay silent. Only those members, and only if heard within the last
+        10 minutes, are kept — not every recent visit. After an interdiction
+        (or any drop), people first heard in the previous supercruise are not
+        in this instance and must be allowed to beep when you go back up.
         """
         now = time.monotonic()
         # Keep leave_instance members unless their last signal is known-stale
-        # (sticky here after quiet). Also include other recently-heard runaways.
+        # (sticky here after quiet). Do not add other recently-heard visits:
+        # those include the previous supercruise instance.
         kept = set()
         for cid in location.leave_snapshot:
             last = self._visit.get(cid)
             if last is None or (isinstance(last, (int, float)) and now - last < _LEAVE_MEMORY_SECONDS):
                 kept.add(cid)
-        recent = {
-            cid
-            for cid, last in self._visit.items()
-            if isinstance(last, (int, float)) and now - last < _LEAVE_MEMORY_SECONDS
-        }
         location.leave_snapshot = (
-            kept | recent
-        ) - set(location.supercruise_arrivals) - location.kill_departed
+            kept - set(location.supercruise_arrivals) - location.kill_departed
+        )
         location.leave_snapshot_at = time.time()
 
     def forget_instance(self) -> None:
@@ -3602,6 +3629,12 @@ class CommanderHistoryManager:
         space with you and stays in the instance."""
         dropped = set(location.supercruise_arrivals)
         target = location.interdiction_drop_target
+        # After a failed interdiction nobody comes down with you: the target got
+        # away and the drop-out is a new instance. Those people are forgotten
+        # quietly instead of being announced as arrivals.
+        failed_ts = location.interdiction_failed_ts
+        location.interdiction_failed_ts = None
+        quiet_drop = failed_ts is not None and time.time() - failed_ts <= _FAILED_INTERDICTION_DROP_SECONDS
         if target:
             target_key = name_key(target)
             matched = False
@@ -3626,10 +3659,12 @@ class CommanderHistoryManager:
                 sorted(self._name_for(cid) for cid in dropped),
                 sorted(self._name_for(cid) for cid in kept),
             )
-        if dropped:
+        if dropped and not quiet_drop:
             # These commanders came out of supercruise with you. Announce each
             # once on the drop, before clearing their supercruise-only presence.
-            self._emit_fresh(sorted(dropped))
+            # Do not re-announce people already beeped in this supercruise visit.
+            already = {str(cid) for cid in self.machine.announced}
+            self._emit_fresh([cid for cid in sorted(dropped) if str(cid) not in already])
             if self._overlay_listener:
                 infos = [
                     self.seen_data[cid] for cid in sorted(dropped)

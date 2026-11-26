@@ -189,5 +189,229 @@ class RenameTimeline(unittest.TestCase):
         self.assertFalse(present("619221"))
 
 
+class FailedInterdictionDrop(unittest.TestCase):
+    """Real: 24 Nov 2026 21:55:49Z, Interdiction Success:false for Gethiox, then
+    SupercruiseExit at 21:55:51Z. Six commanders first heard in supercruise were
+    announced as new arrivals on the drop (extra beeps), though the drop-out is a
+    new instance and none of them came down with the player."""
+
+    CMDRS = {
+        "2286798": "Doc Schmauchpur", "3567067": "NRV *.*", "5388832": "Gethiox",
+        "6460022": ".Blashyrkh.", "7599862": "Polarium", "9301808": "Reaper Xeno",
+        "9983911": "G1.MICHIGAN",
+    }
+
+    def setUp(self):
+        self.h = fresh_history()
+        for cid, name in self.CMDRS.items():
+            add_row(self.h, cid, name)
+        location.system, location.state = "Deciat", 1
+        feed(self.h, sorted(self.CMDRS), datetime.datetime(2026, 11, 24, 21, 48, 10))
+        self.h._log_presence_changes()  # worker tick: everyone is now a supercruise arrival
+        self.h.sent.clear()
+
+    def drop(self):
+        location.set(0, "Deciat", "SupercruiseExit")
+        self.h.drop_supercruise_arrivals()
+
+    def test_failed_interdiction_drop_announces_nobody(self):
+        self.h.note_escape("Gethiox")
+        self.drop()
+        self.assertEqual(self.h.sent, [])
+        for cid in self.CMDRS:
+            self.assertFalse(present(cid))
+
+    def test_relist_right_after_the_failed_drop_is_silent(self):
+        self.h.note_escape("Gethiox")
+        self.drop()
+        feed(self.h, sorted(self.CMDRS), datetime.datetime(2026, 11, 24, 21, 55, 55))
+        self.assertEqual(self.h.sent, [])
+
+    def test_ordinary_drop_does_not_reannounce_already_heard_people(self):
+        self.drop()
+        self.assertEqual(self.h.sent, [])
+        for cid in self.CMDRS:
+            self.assertFalse(present(cid))
+
+    def test_ordinary_drop_still_announces_unannounced_supercruise_arrivals(self):
+        self.h.machine.announced.clear()
+        add_row(self.h, "99", "Late")
+        location.supercruise_arrivals.add("99")
+        self.drop()
+        arrived = sorted(c for s in self.h.sent for c in s)
+        self.assertIn("99", arrived)
+
+    def test_stale_failed_interdiction_does_not_silence_a_later_drop(self):
+        self.h.note_escape("Gethiox")
+        location.interdiction_failed_ts -= 60
+        self.h.machine.announced.clear()
+        self.drop()
+        self.assertEqual(sorted(c for s in self.h.sent for c in s), sorted(set(self.CMDRS) - {"5388832"}))
+
+
+
+class InterdictionThenSupercruiseEntry(unittest.TestCase):
+    """Real: 24 Nov 2026 19:05:15Z Interdiction Success:true of moon cookie, then
+    SupercruiseEntry at 19:06:01Z. Commanders first heard in the previous
+    supercruise (Old Sauveur) or only re-listed there were silenced as
+    relist_silence when going back from normal space to supercruise."""
+
+    def test_previous_supercruise_contacts_beep_after_interdiction_reentry(self):
+        h = fresh_history()
+        for cid, name in (("1", "Old Sauveur"), ("2", "Elyo Sword"), ("3", "Capybara!"), ("4", "moon cookie")):
+            add_row(h, cid, name)
+        location.system, location.state = "Deciat", 1
+        # Heard in supercruise, then recorded as supercruise arrivals.
+        feed(h, ["1", "2", "3", "4"], datetime.datetime(2026, 11, 24, 19, 5, 8))
+        h._log_presence_changes()
+        h.sent.clear()
+        location.interdiction("moon cookie")
+        location.interdiction_win = True
+        location.set(0, "Deciat", "SupercruiseExit")
+        h.drop_supercruise_arrivals()
+        h.sent.clear()
+        # Back to supercruise ~46 s later, as in the journal. Advance the
+        # drop-grace clock so this is not the immediate 12 s re-list window.
+        for cid in list(location.supercruise_dropped):
+            location.supercruise_dropped[cid] -= 46
+        if location.last_drop_ts:
+            location.last_drop_ts -= 46
+        location.set(1, "Deciat", "SupercruiseEntry")
+        location.leave_instance()
+        h.remember_leave_snapshot()
+        h.note_instance_reset()
+        location.state = 1
+        feed(h, ["1", "2", "3"], datetime.datetime(2026, 11, 24, 19, 6, 3))
+        arrived = sorted(c for s in h.sent for c in s)
+        self.assertEqual(arrived, ["1", "2", "3"])
+        self.assertNotIn("1", location.leave_snapshot)
+        self.assertNotIn("2", location.leave_snapshot)
+        self.assertNotIn("3", location.leave_snapshot)
+
+    def test_people_actually_left_in_normal_space_stay_silent(self):
+        h = fresh_history()
+        add_row(h, "4", "moon cookie")
+        location.system, location.state = "Deciat", 0
+        location.add_instance("4", state=0, system="Deciat")
+        location.instance["4"]["here"] = True
+        h._visit["4"] = time.monotonic()
+        location.set(1, "Deciat", "SupercruiseEntry")
+        location.leave_instance()
+        h.remember_leave_snapshot()
+        h.note_instance_reset()
+        location.state = 1
+        feed(h, ["4"], datetime.datetime(2026, 11, 24, 19, 6, 3))
+        self.assertEqual(h.sent, [])
+        self.assertIn("4", location.leave_snapshot)
+
+
+class WitchspaceHold(unittest.TestCase):
+    """Real: 25 Nov 2026, StartJump Hyperspace to Algorab at 19:55:25Z, then
+    Severus Serventus was announced at 19:55:38Z still in witchspace, 6 s
+    before FSDJump. The 5 s pending timeout must not release a hyperspace jump.
+    """
+
+    def _begin_hyperspace(self, h):
+        location.system, location.state = "UGP 281", 1
+        location.set(1, "Algorab")
+        location.jump()
+        h.note_transition_pending("Hyperspace")
+        self.assertTrue(h.machine.pending)
+
+    def test_no_beep_during_witchspace_even_after_five_seconds(self):
+        h = fresh_history()
+        add_row(h, "763218", "Severus Serventus")
+        self._begin_hyperspace(h)
+        h.machine.pending_since -= 12
+        h.release_stale_pending()
+        self.assertTrue(h.machine.pending)
+        feed(h, ["763218"], datetime.datetime(2026, 11, 25, 19, 55, 38))
+        self.assertEqual(h.sent, [])
+
+    def test_beep_on_fsdjump_arrival_after_hold(self):
+        h = fresh_history()
+        add_row(h, "763218", "Severus Serventus")
+        self._begin_hyperspace(h)
+        feed(h, ["763218"], datetime.datetime(2026, 11, 25, 19, 55, 38))
+        self.assertEqual(h.sent, [])
+        location.set(1, "Algorab")
+        h.note_hyperspace_arrival()
+        h.trigger()
+        arrived = sorted(c for s in h.sent for c in s)
+        self.assertEqual(arrived, ["763218"])
+
+    def test_mid_jump_startup_does_not_clear_the_hold(self):
+        h = fresh_history()
+        add_row(h, "763218", "Severus Serventus")
+        self._begin_hyperspace(h)
+        h.clear_presence("2026-11-25T19:54:28Z")
+        self.assertTrue(h.machine.pending)
+        h.machine.pending_since -= 12
+        h.release_stale_pending()
+        feed(h, ["763218"], datetime.datetime(2026, 11, 25, 19, 55, 38))
+        self.assertEqual(h.sent, [])
+
+    def test_stale_replayed_journal_is_ignored(self):
+        h = fresh_history()
+        self.assertTrue(h.take_journal_event("StartJump", "2026-11-25T19:54:18Z"))
+        self.assertFalse(h.take_journal_event("FSDJump", "2026-11-25T19:52:14Z"))
+        self.assertTrue(h.take_journal_event("FSDJump", "2026-11-25T19:54:37Z"))
+
+
+class EscapeInterdictionDrop(unittest.TestCase):
+    """Real: 25 Nov 2026, EscapeInterdiction of Severus Serventus at 19:56:27Z,
+    then SupercruiseExit at 19:58:21Z announced him again as new_arrival.
+    """
+
+    def _heard_in_sc(self, h, cid="763218", name="Severus Serventus"):
+        add_row(h, cid, name)
+        location.system, location.state = "Algorab", 1
+        feed(h, [cid], datetime.datetime(2026, 11, 25, 19, 55, 50))
+        h._log_presence_changes()
+        h.sent.clear()
+        return cid
+
+    def _drop(self, h):
+        location.set(0, "Algorab", "SupercruiseExit")
+        h.drop_supercruise_arrivals()
+
+    def test_drop_within_30s_of_escape_is_quiet(self):
+        h = fresh_history()
+        cid = self._heard_in_sc(h)
+        h.note_quiet_drop()
+        self._drop(h)
+        self.assertEqual(h.sent, [])
+        self.assertFalse(present(cid))
+
+    def test_already_announced_interdictor_is_not_rebeeped_114s_later(self):
+        h = fresh_history()
+        cid = self._heard_in_sc(h)
+        h.note_quiet_drop()
+        location.interdiction_failed_ts -= 114
+        if location.supercruise_dropped:
+            for k in list(location.supercruise_dropped):
+                location.supercruise_dropped[k] -= 114
+        if location.last_drop_ts:
+            location.last_drop_ts -= 114
+        self._drop(h)
+        arrived = [c for s in h.sent for c in s]
+        self.assertNotIn(cid, arrived)
+
+    def test_successful_interdiction_still_keeps_the_target(self):
+        h = fresh_history()
+        add_row(h, "501", "Target")
+        add_row(h, "502", "Bystander")
+        location.system, location.state = "Algorab", 1
+        feed(h, ["501", "502"], datetime.datetime(2026, 11, 25, 19, 55, 50))
+        h._log_presence_changes()
+        h.sent.clear()
+        location.interdiction("Target")
+        location.interdiction_win = True
+        location.set(0, "Algorab", "SupercruiseExit")
+        h.drop_supercruise_arrivals()
+        self.assertTrue(present("501"))
+        self.assertFalse(present("502"))
+
+
 if __name__ == "__main__":
     unittest.main()

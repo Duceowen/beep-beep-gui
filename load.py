@@ -153,7 +153,11 @@ def journal_entry(cmdrname: str, is_beta: bool, system: str, station: str, entry
         pass
     event = entry.get("event")
     if isinstance(event, str) and event:
-        history_inst.note_last_journal(event, entry.get("timestamp"))
+        if not history_inst.take_journal_event(event, entry.get("timestamp")):
+            # Mid-session StartUp can replay older journal lines. Record them,
+            # but do not move location or start/finish jumps from the replay.
+            history_inst.note_journal_name(entry)
+            return
     if event in ("SupercruiseEntry", "SupercruiseExit", "FSDJump", "Location", "PVPKill"):
         log.info("TIMING journal %s ts=%s recv=%.3f", event, entry.get("timestamp"), time.time())
     on_foot = bool(state.get("OnFoot"))
@@ -289,6 +293,10 @@ def journal_entry(cmdrname: str, is_beta: bool, system: str, station: str, entry
             location.interdiction_cooldown = seconds
             set_cooldown_context(entry.get("Interdictor"), seconds)
             location.interdiction_self = True
+
+    elif event == "EscapeInterdiction":
+        # You stayed in supercruise. Nobody from that pull drops with you later.
+        history_inst.note_quiet_drop()
 
     elif event == "ShipTargeted":
         # A locked player ship is in this instance, in normal space or supercruise.
