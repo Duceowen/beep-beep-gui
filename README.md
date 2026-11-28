@@ -4,7 +4,7 @@
 
 ## Download
 
-**[Download BeepBeep 1.1.38](https://github.com/Duceowen/beep-beep-gui/releases/download/v1.1.38/beep-beep-gui-1.1.38.zip)** (zip) - [all releases](https://github.com/Duceowen/beep-beep-gui/releases)
+**[Download BeepBeep 1.1.39](https://github.com/Duceowen/beep-beep-gui/releases/download/v1.1.39/beep-beep-gui-1.1.39.zip)** (zip) - [all releases](https://github.com/Duceowen/beep-beep-gui/releases)
 
 ### Install
 1. Download the zip and unzip it
@@ -33,6 +33,12 @@ Upgrading: close EDMC and unzip the new version over the old `beep-beep-gui` fol
 
 <details>
 <summary><b>Changelog</b> (click to expand)</summary>
+
+## 1.1.39
+- After a failed interdiction, dropping out of supercruise no longer beeps the old instance
+- Going back into supercruise after an interdiction drop no longer silences people from the previous supercruise instance
+- Hyperspace jumps hold arrivals until you land (FSDJump), so commanders are not announced in witchspace. A mid-jump StartUp or older journal replay is ignored
+- Escaping an interdiction uses the same quiet drop. Commanders already announced in that supercruise visit are not beeped again when you drop
 
 ## 1.1.38
 - Code cleanup: removed unused interdiction journal timestamps, the old numeric-countdown helpers, duplicated overlay clear payloads, and an orphaned localization key. No behavior change
