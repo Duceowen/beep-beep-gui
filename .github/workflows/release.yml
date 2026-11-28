@@ -3,7 +3,7 @@ name: Auto Tag & Release
 on:
   push:
     branches:
-      - main
+      - release
 
 permissions:
   contents: write
