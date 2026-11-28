@@ -140,6 +140,12 @@
 /* Hidden */
 "Hidden" = "Скрыто";
 
+/* Hide during DSS/FSS */
+"Hide during DSS/FSS" = "Скрывать в DSS/FSS";
+
+/* Hides the Seen Commanders window while you use the surface scanner or FSS, then pu... */
+"Hides the Seen Commanders window while you use the surface scanner or FSS, then puts it back where it was." = "Скрывает окно «Встреченные КМДР», пока вы пользуетесь сканером поверхности или FSS, а затем возвращает его на прежнее место.";
+
 /* Hide from mouse: {MODE} */
 "Hide from mouse: {MODE}" = "Скрыть от мыши: {MODE}";
 "BeepBeep Cooldown" = "BeepBeep Cooldown";

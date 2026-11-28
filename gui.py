@@ -11,7 +11,7 @@ from commander_history import backup_list_kind, describe_import_plan, history_in
 from beep_beep import beep_inst, sound_inst
 import clickthrough
 import cooldown_timer
-from status_flags import on_foot_from_status
+from status_flags import is_scanner_focus, on_foot_from_status
 from overlay_announcer import (
     start_cooldown as start_overlay_cooldown,
     stop_cooldown as stop_overlay_cooldown,
@@ -154,6 +154,37 @@ def set_always_on_top(window, enabled, lift=True):
         window.wm_attributes("-topmost", bool(enabled))
         if enabled and lift and window.winfo_viewable():
             window.lift()
+    except Exception:
+        pass
+
+
+def show_without_activate(window):
+    """Map a withdrawn window without taking the game's keyboard focus."""
+    foreground = None
+    if sys.platform == "win32":
+        try:
+            import ctypes
+            foreground = ctypes.windll.user32.GetForegroundWindow()
+        except Exception:
+            foreground = None
+    try:
+        window.deiconify()
+    except Exception:
+        return
+    try:
+        window.update_idletasks()
+    except Exception:
+        pass
+    if not foreground:
+        return
+    try:
+        import ctypes
+        user32 = ctypes.windll.user32
+        hwnd = int(window.winfo_id())
+        root = user32.GetAncestor(hwnd, 2) or hwnd
+        current = user32.GetForegroundWindow()
+        if current in (root, hwnd) and foreground not in (root, hwnd):
+            user32.SetForegroundWindow(foreground)
     except Exception:
         pass
 
@@ -380,6 +411,10 @@ class SeenCommandersGUI:
         self._on_foot_seeded = False
         self._hide_manual = "auto"  # session-only: auto / hidden / shown
         self._hide_button = None
+        self._in_scanner = False
+        self._scanner_hidden = False
+        self._scanner_geometry = None
+        self._scanner_restoring = False
         self.ui_cache = {
             "name": {},
             "sound": {},
@@ -496,6 +531,7 @@ class SeenCommandersGUI:
             self._apply_topmost()
             self.apply_seen_opacity()
             self.refresh_clickthrough()
+            self._apply_scanner_visibility()
             self._sync_seen_list_with_options()
             return
     
@@ -545,6 +581,7 @@ class SeenCommandersGUI:
         self._apply_topmost()
         self.apply_seen_opacity()
         self.refresh_clickthrough()
+        self._apply_scanner_visibility()
         self.window.after(150, self._apply_topmost)
         self.window.after(150, self.apply_seen_opacity)
         self._sync_seen_list_with_options()
@@ -560,7 +597,8 @@ class SeenCommandersGUI:
         except Exception:
             return
         enabled = bool(config.get_config("stay_on_top", False))
-        set_always_on_top(win, enabled)
+        lift = not getattr(self, "_scanner_restoring", False)
+        set_always_on_top(win, enabled, lift=lift)
         self._schedule_topmost(win, enabled)
         lifetime.reown(win)
 
@@ -728,6 +766,112 @@ class SeenCommandersGUI:
         value = on_foot_from_status(entry.get("Flags"), entry.get("Flags2"))
         if value is not None:
             self.set_on_foot(value)
+
+    def set_scanner_focus(self, entry):
+        """Hide or restore the pop-out when Status.json GuiFocus is DSS/FSS."""
+        if not isinstance(entry, dict):
+            return
+        in_scanner = is_scanner_focus(entry.get("GuiFocus"))
+        if in_scanner == self._in_scanner:
+            if in_scanner:
+                self._hide_for_scanner()
+            return
+        self._in_scanner = in_scanner
+        self._apply_scanner_visibility()
+
+    def _hide_during_scanner_enabled(self):
+        return bool(config.get_config("hide_during_dss_fss", True))
+
+    def _on_hide_during_scanner_toggle(self, value):
+        self._apply_scanner_visibility()
+
+    def _apply_scanner_visibility(self):
+        if self._in_scanner and self._hide_during_scanner_enabled():
+            self._hide_for_scanner()
+        else:
+            self._restore_from_scanner()
+
+    def _hide_for_scanner(self):
+        if self._scanner_hidden:
+            return
+        win = self.window
+        if not win:
+            return
+        try:
+            if not win.winfo_exists() or not win.winfo_viewable():
+                return
+        except Exception:
+            return
+        try:
+            self._scanner_geometry = (
+                max(100, int(win.winfo_width())),
+                max(100, int(win.winfo_height())),
+                int(win.winfo_x()),
+                int(win.winfo_y()),
+            )
+        except Exception:
+            self._scanner_geometry = None
+        geom = self._scanner_geometry
+        if geom:
+            width, height, x, y = geom
+            config.set_config("seen_window_x", x)
+            config.set_config("seen_window_y", y)
+            config.set_config("seen_window_width", width)
+            config.set_config("seen_window_height", height)
+            try:
+                config.save_config()
+            except Exception:
+                pass
+        try:
+            win.withdraw()
+            self._scanner_hidden = True
+        except Exception:
+            self._scanner_hidden = False
+
+    def _restore_from_scanner(self):
+        if not self._scanner_hidden:
+            return
+        win = self.window
+        geom = self._scanner_geometry
+        if not win:
+            self._scanner_hidden = False
+            self._scanner_geometry = None
+            return
+        try:
+            if not win.winfo_exists():
+                self._scanner_hidden = False
+                self._scanner_geometry = None
+                return
+        except Exception:
+            self._scanner_hidden = False
+            self._scanner_geometry = None
+            return
+        self._scanner_restoring = True
+        try:
+            if geom:
+                width, height, x, y = geom
+                win.geometry(f"{width}x{height}+{x}+{y}")
+            show_without_activate(win)
+            self._apply_topmost(win)
+            self.apply_seen_opacity()
+            self.refresh_clickthrough()
+        except Exception:
+            log.exception("Could not restore the Seen Commanders window after DSS/FSS")
+            try:
+                win.deiconify()
+            except Exception:
+                pass
+        finally:
+            self._scanner_hidden = False
+            self._scanner_geometry = None
+
+            def _clear():
+                self._scanner_restoring = False
+
+            try:
+                win.after(200, _clear)
+            except Exception:
+                self._scanner_restoring = False
 
     def _game_running(self):
         try:
@@ -1548,6 +1692,8 @@ class SeenCommandersGUI:
 
 
     def save_window_geometry(self):
+        if getattr(self, "_scanner_hidden", False):
+            return
         width = max(100, self.window.winfo_width())
         height = max(100, self.window.winfo_height())
         x = self.window.winfo_x()
@@ -4203,6 +4349,16 @@ class SeenCommandersGUI:
             attr="stay_on_top",
             callback=self._on_topmost_toggle,
         )
+        row = self.add_checkbox(
+            frame, row, tl("Hide during DSS/FSS"),
+            tk.BooleanVar(value=bool(config.get_config("hide_during_dss_fss", True))),
+            attr="hide_during_dss_fss",
+            callback=self._on_hide_during_scanner_toggle,
+        )
+        row = self.add_hint(
+            frame, row,
+            tl("Hides the Seen Commanders window while you use the surface scanner or FSS, then puts it back where it was."),
+        )
 
         row = self.add_section(frame, row, tl("Seen commanders"))
         row = self._button_row(frame, row, [
@@ -4264,6 +4420,7 @@ class SeenCommandersGUI:
                 "The name comes from Seen Commanders, so rename a commander there to change it."
             ),
             tl("Keep above the game: windowed and borderless only. On Linux, a focused fullscreen game can still cover this window."),
+            tl("Hides the Seen Commanders window while you use the surface scanner or FSS, then puts it back where it was."),
             tl(
                 "Startup: if EDMC starts while you are already in a group, commanders already present may trigger sounds in reverse. "
                 "Wait about 5 seconds in an empty instance (Normal Space, Supercruise or Hyperspace) to reset this."

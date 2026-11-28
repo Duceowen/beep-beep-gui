@@ -140,6 +140,12 @@
 /* Hidden */
 "Hidden" = "透過";
 
+/* Hide during DSS/FSS */
+"Hide during DSS/FSS" = "DSS/FSS中は非表示";
+
+/* Hides the Seen Commanders window while you use the surface scanner or FSS, then pu... */
+"Hides the Seen Commanders window while you use the surface scanner or FSS, then puts it back where it was." = "表面スキャナーまたはFSSの使用中は「遭遇したCMDR」ウィンドウを隠し、終了後に元の位置へ戻します。";
+
 /* Hide from mouse: {MODE} */
 "Hide from mouse: {MODE}" = "マウス透過: {MODE}";
 "BeepBeep Cooldown" = "BeepBeep Cooldown";

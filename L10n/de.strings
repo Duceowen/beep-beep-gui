@@ -140,6 +140,12 @@
 /* Hidden */
 "Hidden" = "Verborgen";
 
+/* Hide during DSS/FSS */
+"Hide during DSS/FSS" = "Während DSS/FSS ausblenden";
+
+/* Hides the Seen Commanders window while you use the surface scanner or FSS, then pu... */
+"Hides the Seen Commanders window while you use the surface scanner or FSS, then puts it back where it was." = "Blendet das Fenster Gesehene CMDR aus, während du den Oberflächenscanner oder den FSS benutzt, und setzt es danach an dieselbe Stelle zurück.";
+
 /* Hide from mouse: {MODE} */
 "Hide from mouse: {MODE}" = "Maus durchlassen: {MODE}";
 "BeepBeep Cooldown" = "BeepBeep Cooldown";

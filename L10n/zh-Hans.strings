@@ -140,6 +140,12 @@
 /* Hidden */
 "Hidden" = "隐藏";
 
+/* Hide during DSS/FSS */
+"Hide during DSS/FSS" = "在 DSS/FSS 期间隐藏";
+
+/* Hides the Seen Commanders window while you use the surface scanner or FSS, then pu... */
+"Hides the Seen Commanders window while you use the surface scanner or FSS, then puts it back where it was." = "在使用表面扫描仪或 FSS 时隐藏“已见指挥官”窗口，结束后再恢复到原来的位置。";
+
 /* Hide from mouse: {MODE} */
 "Hide from mouse: {MODE}" = "鼠标穿透: {MODE}";
 "BeepBeep Cooldown" = "BeepBeep Cooldown";

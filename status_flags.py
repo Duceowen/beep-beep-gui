@@ -1,4 +1,4 @@
-"""Interpret EDMC Status.json flags for the hide-from-mouse auto rule."""
+"""Interpret EDMC Status.json flags and GuiFocus for window rules."""
 
 FLAG_IN_MAIN_SHIP = 1 << 24
 FLAGS2_ON_FOOT = 1 << 0
@@ -24,3 +24,16 @@ def on_foot_from_status(flags, flags2):
     if flags & FLAG_IN_MAIN_SHIP:
         return False
     return None
+
+# Status.json GuiFocus: 9 = SAA (DSS surface scanner), 10 = FSS.
+GUI_FOCUS_SAA = 9
+GUI_FOCUS_FSS = 10
+
+
+def is_scanner_focus(gui_focus):
+    """True when the cockpit is in DSS (SAA) or FSS mode."""
+    try:
+        focus = int(gui_focus)
+    except (TypeError, ValueError):
+        return False
+    return focus in (GUI_FOCUS_SAA, GUI_FOCUS_FSS)

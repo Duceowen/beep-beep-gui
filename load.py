@@ -55,6 +55,7 @@ def on_cooldown_start(target, cmdr_id, seconds):
 def dashboard_entry(cmdr, is_beta, entry):
     """EDMC calls this when Status.json changes, about once a second."""
     gui_inst.set_status_on_foot(entry)
+    gui_inst.set_scanner_focus(entry)
     flags = entry.get("Flags", 0) if isinstance(entry, dict) else 0
     edge = cooldown_timer.note_status_flags(flags)
     if edge == "start":

@@ -140,6 +140,12 @@
 /* Hidden */
 "Hidden" = "Gizli";
 
+/* Hide during DSS/FSS */
+"Hide during DSS/FSS" = "DSS/FSS sırasında gizle";
+
+/* Hides the Seen Commanders window while you use the surface scanner or FSS, then pu... */
+"Hides the Seen Commanders window while you use the surface scanner or FSS, then puts it back where it was." = "Yüzey tarayıcıyı veya FSS'yi kullanırken Görülen CMDR'ler penceresini gizler, sonra aynı yere geri koyar.";
+
 /* Hide from mouse: {MODE} */
 "Hide from mouse: {MODE}" = "Fareden gizle: {MODE}";
 "BeepBeep Cooldown" = "BeepBeep Cooldown";

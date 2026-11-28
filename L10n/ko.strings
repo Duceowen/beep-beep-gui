@@ -140,6 +140,12 @@
 /* Hidden */
 "Hidden" = "숨김";
 
+/* Hide during DSS/FSS */
+"Hide during DSS/FSS" = "DSS/FSS 중 숨기기";
+
+/* Hides the Seen Commanders window while you use the surface scanner or FSS, then pu... */
+"Hides the Seen Commanders window while you use the surface scanner or FSS, then puts it back where it was." = "표면 스캐너나 FSS를 사용하는 동안 ‘본 CMDR’ 창을 숨겼다가, 끝나면 원래 자리에 다시 표시합니다.";
+
 /* Hide from mouse: {MODE} */
 "Hide from mouse: {MODE}" = "마우스 통과: {MODE}";
 "BeepBeep Cooldown" = "BeepBeep Cooldown";
