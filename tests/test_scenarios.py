@@ -874,7 +874,7 @@ class DeathKeepsOldPeopleSilent(unittest.TestCase):
         self.assertEqual(h.sent, [["2"]])
 
     def test_jump_after_death_clears_the_snapshot(self):
-        h = fresh_history()
+        fresh_history()
         location.leave_snapshot = {"1"}
         location.death_snapshot = True
         location.system = "Sol"
@@ -894,7 +894,7 @@ class ClearSnapshotTogether(unittest.TestCase):
         self.assertEqual(location.leave_snapshot, set())
 
     def test_jump_clears_snapshot_and_arrivals_together(self):
-        h = fresh_history()
+        fresh_history()
         location.supercruise_arrivals.add("77")
         location.leave_snapshot = {"77"}
         location.system = "Sol"
