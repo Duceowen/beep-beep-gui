@@ -43,6 +43,7 @@ jobs:
           git tag "v${{ steps.version.outputs.version }}"
           git push origin "v${{ steps.version.outputs.version }}"
 
+      # Release body is the README, which must start with Rhaged's original-author credit and Ko-fi link (https://ko-fi.com/rhaged) before the download button.
       - name: Read README.md
         if: steps.check.outputs.exists == 'false'
         run: |

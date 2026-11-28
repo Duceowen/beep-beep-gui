@@ -1,5 +1,7 @@
 # BeepBeep — EDMarketConnector plugin
 
+**Originally by [Rhaged](https://github.com/rhagedx86/beep-beep-gui).** He is the original author of this plugin. If you enjoy it and want to support his work, you can buy him a coffee here: [Ko-fi](https://ko-fi.com/rhaged)
+
 **[Download the latest release](https://github.com/Duceowen/beep-beep-gui/releases/latest/download/beep-beep-gui.zip)**
 
 Plays a sound when commanders appear around you in Elite Dangerous. Optional stay-on-top Seen Commanders list, Modern Overlay announcements, and PvP helpers.
@@ -47,6 +49,16 @@ Plays a sound when commanders appear around you in Elite Dangerous. Optional sta
 
 Older notes are on the [Releases](https://github.com/Duceowen/beep-beep-gui/releases) page.
 
+## Credits
+
+Originally written by [Rhaged](https://github.com/rhagedx86/beep-beep-gui). Support his work on [Ko-fi](https://ko-fi.com/rhaged).
+
+Credit goes to the other BeepBeep implementations, which provided the initial inspiration and general concept.
+
+CMDR Kiranos tested Beep Beep on Linux and reported the bugs found there.
+
 ## License
 
-GPL-3.0-or-later. This is a fork of [rhagedx86/beep-beep-gui](https://github.com/rhagedx86/beep-beep-gui).
+Distributed under the **GNU General Public License v3** (or later). No warranty is provided. For full license details, see [GNU GPL v3](https://www.gnu.org/licenses/gpl-3.0.html).
+
+This is a fork of [rhagedx86/beep-beep-gui](https://github.com/rhagedx86/beep-beep-gui).
