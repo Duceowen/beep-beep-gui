@@ -44,11 +44,17 @@ class OverlayCountdown(unittest.TestCase):
         oa._initialised = True
         oa._define_group = mock.Mock()
         oa._cooldown_group_ready = False
-        config.values = {
+        # Patch the config overlay_announcer really reads. Another test module
+        # can replace the shared stub after overlay_announcer was imported.
+        cfg = _Config()
+        cfg.values = {
             "overlay_announce": True,
             "cooldown_timer": True,
             "cooldown_overlay": True,
         }
+        self.config_patcher = mock.patch.object(oa, "config", cfg)
+        self.config_patcher.start()
+        self.addCleanup(self.config_patcher.stop)
         self.timer_patcher = mock.patch.object(oa.threading, "Timer")
         self.timer_cls = self.timer_patcher.start()
         self.timer_cls.return_value = mock.Mock()
@@ -85,17 +91,17 @@ class OverlayCountdown(unittest.TestCase):
         self.assertEqual(last["ttl"], 0)
 
     def test_overlay_announce_off_sends_nothing(self):
-        config.values["overlay_announce"] = False
+        oa.config.values["overlay_announce"] = False
         oa.start_cooldown()
         self.assertEqual(self.sent, [])
 
     def test_master_toggle_off_sends_nothing(self):
-        config.values["cooldown_timer"] = False
+        oa.config.values["cooldown_timer"] = False
         oa.start_cooldown()
         self.assertEqual(self.sent, [])
 
     def test_overlay_toggle_off_sends_nothing(self):
-        config.values["cooldown_overlay"] = False
+        oa.config.values["cooldown_overlay"] = False
         oa.start_cooldown()
         self.assertEqual(self.sent, [])
 

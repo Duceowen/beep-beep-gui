@@ -23,13 +23,16 @@ class BeepBeepConfig:
                 pass
 
     def save_config(self):
+        """Write to a temp file, then swap it in. A crash mid-write used to
+        leave a broken file that load_config ignored, resetting every setting."""
         path = os.path.join(self.plugin_dir, self.config_file)
+        tmp = path + ".tmp"
         try:
             with self.lock:
-                with open(path, "w", encoding="utf-8") as f:
+                with open(tmp, "w", encoding="utf-8") as f:
                     json.dump(self.config, f, indent=2)
-                    
-        except (OSError, json.JSONDecodeError):
+                os.replace(tmp, path)
+        except (OSError, TypeError, ValueError):
             pass
 
     def get_config(self, attr: str, default=None):
