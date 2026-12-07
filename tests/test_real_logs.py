@@ -233,20 +233,21 @@ class FailedInterdictionDrop(unittest.TestCase):
         for cid in self.CMDRS:
             self.assertFalse(present(cid))
 
-    def test_ordinary_drop_still_announces_unannounced_supercruise_arrivals(self):
+    def test_ordinary_drop_does_not_announce_unannounced_supercruise_arrivals(self):
+        # Someone heard only in supercruise is not in the instance you drop into.
         self.h.machine.announced.clear()
         add_row(self.h, "99", "Late")
         location.supercruise_arrivals.add("99")
         self.drop()
-        arrived = sorted(c for s in self.h.sent for c in s)
-        self.assertIn("99", arrived)
+        self.assertEqual(self.h.sent, [])
+        self.assertFalse(present("99"))
 
-    def test_stale_failed_interdiction_does_not_silence_a_later_drop(self):
+    def test_drop_long_after_a_failed_interdiction_announces_nobody(self):
         self.h.note_escape("Gethiox")
         location.interdiction_failed_ts -= 60
         self.h.machine.announced.clear()
         self.drop()
-        self.assertEqual(sorted(c for s in self.h.sent for c in s), sorted(set(self.CMDRS) - {"5388832"}))
+        self.assertEqual(self.h.sent, [])
 
 
 

@@ -323,8 +323,6 @@ _RETURN_MET_GAP_SECONDS = 900.0
 _LEAVE_MEMORY_SECONDS = 600.0
 _WING_JOIN_SILENCE_SECONDS = 20.0
 _INTERDICTION_WINDOW_SECONDS = 60.0
-# A failed interdiction drops you out of supercruise within seconds. Past this, ignore it.
-_FAILED_INTERDICTION_DROP_SECONDS = 30.0
 _SUPERCRUISE_DROP_GRACE_SECONDS = 12.0
 # The leave snapshot silences re-lists only this long after you enter supercruise.
 # A commander who reappears after that is treated as a new arrival and beeps.
@@ -963,6 +961,8 @@ class CommanderHistoryManager:
         self._missing_history_logged = False
         self.json_file_path = os.path.join(self.plugin_dir, "seen_commanders.json")
         self.last_modified_timestamp: datetime.datetime = datetime.datetime.min
+        # Raw mtime of the last CommanderHistory write that was read (see aggregate_most_recent_commanders).
+        self._history_mtime: float | None = None
         self._gui_listener: Callable[[dict], None] | None = None
         self._sound_listener: Callable[[dict], None] | None = None
         self._overlay_listener: Callable[[list], None] | None = None
@@ -2683,11 +2683,26 @@ class CommanderHistoryManager:
         if not abs_paths:
             return None
     
-        file_mtimes = {f: os.path.getmtime(f) for f in abs_paths if os.path.getsize(f) > 0}
-    
+        file_mtimes = {}
+        for path in abs_paths:
+            try:
+                if os.path.getsize(path) > 0:
+                    file_mtimes[path] = os.path.getmtime(path)
+            except OSError:
+                # The game can replace the file between the listing and this check.
+                continue
+        if not file_mtimes:
+            return None
+
         latest_timestamp = self.last_modified_timestamp
-    
+        # Compare the raw float mtimes. A datetime round trip loses the 100 ns
+        # part of a Windows mtime, so the same file looked newer on about a third
+        # of writes and was re-read on every 50 ms tick. datetime.min also raised
+        # on .timestamp() when no history file existed at startup.
+        last_mtime = getattr(self, "_history_mtime", None)
+
         if first_run:
+            abs_paths = list(file_mtimes)
             files_to_process = abs_paths
             combined_data = {}
         
@@ -2712,8 +2727,7 @@ class CommanderHistoryManager:
         else:
             files_to_process = [
                 f for f, mtime in file_mtimes.items()
-                if not self.last_modified_timestamp
-                   or (lambda ts: ts is not None and mtime > ts)(getattr(self.last_modified_timestamp, "timestamp", lambda: None)())
+                if last_mtime is None or mtime > last_mtime
             ]
             if not files_to_process:
                 return None
@@ -2728,7 +2742,12 @@ class CommanderHistoryManager:
 
     
             latest_timestamp = datetime.datetime.fromtimestamp(file_mtimes[newest_file])
-    
+
+        # Remember this write even when the contents did not change, so an
+        # unchanged rewrite is not read again on every tick.
+        self._history_mtime = max(file_mtimes[f] for f in files_to_process if f in file_mtimes)
+        self.last_modified_timestamp = latest_timestamp
+
         if self.last_data != data_to_return:
             self.changed = True
             self.last_data = data_to_return
@@ -2738,8 +2757,7 @@ class CommanderHistoryManager:
     
         if self._trigger:
             self.data_received = True
-    
-        self.last_modified_timestamp = latest_timestamp
+
         return data_to_return
 
     def aggregated_commanders_load(self):
@@ -3427,7 +3445,7 @@ class CommanderHistoryManager:
             )
 
     def note_player_targets(self, entry) -> None:
-        """Announce each targeted player commander on this journal line."""
+        """Mark each targeted player commander present on this journal line. Never beeps."""
         try:
             from commander_names import journal_player_names
             names = [name for kind, name in journal_player_names(entry) if kind == "scan" and name]
@@ -3632,9 +3650,7 @@ class CommanderHistoryManager:
         # After a failed interdiction nobody comes down with you: the target got
         # away and the drop-out is a new instance. Those people are forgotten
         # quietly instead of being announced as arrivals.
-        failed_ts = location.interdiction_failed_ts
         location.interdiction_failed_ts = None
-        quiet_drop = failed_ts is not None and time.time() - failed_ts <= _FAILED_INTERDICTION_DROP_SECONDS
         if target:
             target_key = name_key(target)
             matched = False
@@ -3659,19 +3675,9 @@ class CommanderHistoryManager:
                 sorted(self._name_for(cid) for cid in dropped),
                 sorted(self._name_for(cid) for cid in kept),
             )
-        if dropped and not quiet_drop:
-            # These commanders came out of supercruise with you. Announce each
-            # once on the drop, before clearing their supercruise-only presence.
-            # Do not re-announce people already beeped in this supercruise visit.
-            already = {str(cid) for cid in self.machine.announced}
-            self._emit_fresh([cid for cid in sorted(dropped) if str(cid) not in already])
-            if self._overlay_listener:
-                infos = [
-                    self.seen_data[cid] for cid in sorted(dropped)
-                    if isinstance(self.seen_data.get(cid), dict)
-                ]
-                if infos:
-                    self._overlay_listener(infos)
+        # Dropped commanders are not in the instance you drop into, so the drop
+        # neither beeps nor shows them. Anyone who really did come down with you
+        # is announced by the next history update once the short grace is over.
         for cid in dropped:
             location.forget(cid)
         now = time.time()

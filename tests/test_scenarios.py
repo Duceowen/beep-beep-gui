@@ -925,10 +925,11 @@ class DroppedArrivalsStayOut(unittest.TestCase):
         self.assertFalse(present("701"))
         feed(h, ["701"], datetime.datetime(2026, 11, 3, 4, 28, 6))
         self.assertFalse(present("701"))
-        # One beep on the drop; the immediate re-list stays quiet.
-        self.assertEqual(h.sent, [["701"]])
+        # No beep on the drop (they were not in the new instance), and the
+        # immediate re-list stays quiet.
+        self.assertEqual(h.sent, [])
 
-    def test_every_supercruise_contact_beeps_and_overlays_on_drop(self):
+    def test_supercruise_contacts_get_no_beep_or_overlay_on_drop(self):
         h = fresh_history()
         for cid, name in (("701", "One"), ("702", "Two")):
             add_row(h, cid, name)
@@ -944,8 +945,8 @@ class DroppedArrivalsStayOut(unittest.TestCase):
         h.subscribe_overlay(lambda entries: overlays.extend(str(e.get("commander_id")) for e in entries))
         location.set(0, "Shinrarta Dezhra", "SupercruiseExit")
         h.drop_supercruise_arrivals()
-        self.assertEqual(sorted(cid for group in h.sent for cid in group), ["701", "702"])
-        self.assertEqual(sorted(overlays), ["701", "702"])
+        self.assertEqual(h.sent, [])
+        self.assertEqual(overlays, [])
 
     def test_update_after_grace_period_shows_and_announces(self):
         h = fresh_history()

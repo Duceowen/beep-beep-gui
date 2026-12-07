@@ -301,7 +301,7 @@ def journal_entry(cmdrname: str, is_beta: bool, system: str, station: str, entry
 
     elif event == "ShipTargeted":
         # A locked player ship is in this instance, in normal space or supercruise.
-        # Announce on this line. Do not wait for CommanderHistory.
+        # Mark them present on this line without a beep (scans never beep).
         history_inst.note_ship_present(entry)
         history_inst.note_player_targets(entry)
         on_targeted_for_whois(entry, cmdrname)
