@@ -504,3 +504,9 @@
 /* ▶ Play */
 "▶ Play" = "▶ Играть";
 
+
+/* could be {NAMES} */
+"could be {NAMES}" = "возможно, {NAMES}";
+
+/* Could be: */
+"Could be:" = "Возможно:";

@@ -13,6 +13,7 @@ from logutil import log
 from beep_beep_config import config
 from i18n import tl
 from session_recorder import SessionRecorder
+from name_candidates import EVIDENCE_KINDS, NameCandidates
 from instance_machine import (
     HISTORY_POLL_SECONDS,
     INTERDICTION_SUCCESS_COOLDOWN,
@@ -1120,6 +1121,11 @@ class CommanderHistoryManager:
         self.recorder = SessionRecorder(lambda: self.plugin_dir)
         self.machine = InstanceMachine()
         self._agg_lock = threading.RLock()
+        # Names heard per instance visit, matched to unnamed ids across visits.
+        self.name_candidates = NameCandidates(lambda: os.path.join(self.plugin_dir, "name_candidates.json"))
+        self._candidates_due = False
+        self._candidates_saved_at = 0.0
+        self._unknown_cache: tuple[float, frozenset] | None = None
 
     def set_session_start(
         self,
@@ -1639,7 +1645,9 @@ class CommanderHistoryManager:
             self.machine.killed.discard(cid)
             self.machine.seen_ids.discard(cid)
             self.save_seen_commanders()
+        self.name_candidates.forget_id(cid)
         self._shared_cache = None
+        self._unknown_cache = None
         name = info.get("name") if isinstance(info, dict) else None
         log.info("Removed %s (id %s) from the seen list", name, cid)
         return name if isinstance(name, str) else cid
@@ -1775,6 +1783,7 @@ class CommanderHistoryManager:
             now_utc = datetime.datetime.now(datetime.timezone.utc).replace(tzinfo=None)
             lag = max(0.0, (now_utc - event_at).total_seconds())
         self._batch_until = time.monotonic() + max(0.0, _LOAD_BATCH_SECONDS - lag)
+        self.close_name_visit()
         self._unstage_suppressed()
         self.machine.relog()
         location.instance_reset_pending = False
@@ -2917,6 +2926,7 @@ class CommanderHistoryManager:
         changed_entries: list[CommanderEntry] = []
         killed_unknown_ids = []
         new_wing_unknown_ids = []
+        updated_unknown: list[str] = []
     
         now_ts = time.time()
         jump_recent = location.jump_ts is not None and (now_ts - location.jump_ts <= 60)
@@ -2953,6 +2963,10 @@ class CommanderHistoryManager:
             existing, skip = self._row_for_sighting(cmdr_id, ts)
             if skip:
                 continue
+            if not isinstance(existing, dict) or is_unknown_name(existing.get("name")):
+                # The game updated this unnamed commander's row, so they share
+                # this instance even when the beep rules keep them silent.
+                updated_unknown.append(cmdr_id)
             previous_met = self._met_seen.get(cmdr_id)
             self._met_seen[cmdr_id] = ts
 
@@ -3226,6 +3240,8 @@ class CommanderHistoryManager:
                             
             self.last_interactions[cmdr_id] = current_flags
     
+        if updated_unknown:
+            self.name_candidates.note_present(updated_unknown, from_history=True)
         stored = set(self.seen_data)
         self._resolve_unknown_names(
             [cid for cid in killed_unknown_ids if cid in stored],
@@ -3335,10 +3351,12 @@ class CommanderHistoryManager:
             if kind == "scan":
                 self._establish_presence_by_name(name)
 
-    def note_journal_name(self, entry: dict) -> None:
+    def note_journal_name(self, entry: dict, live: bool = True) -> None:
         if not isinstance(entry, dict) or not journal_player_names(entry):
             # Most journal lines name no one. Skip them before the costly lookups.
             return
+        if live:
+            self._note_candidate_names(entry)
         self._touch_names([name for _kind, name in journal_player_names(entry)])
         try:
             self._names.note_journal(
@@ -3353,6 +3371,107 @@ class CommanderHistoryManager:
 
     def forget_pending_names(self) -> None:
         self._names.clear()
+        self.close_name_visit()
+
+    def close_name_visit(self) -> None:
+        """The instance ended: keep what was heard there, and match on the worker."""
+        try:
+            if self.name_candidates.close_visit():
+                self._candidates_due = True
+        except Exception:
+            log.exception("Could not record the names heard in this instance")
+
+    def _note_candidates_tick(self) -> None:
+        """Worker step: note who is here, and name anyone the visits now pin down."""
+        try:
+            here = self._unknown_ids_here()
+            if here:
+                self.name_candidates.note_present(here)
+            if self._tick % 40 == 0:
+                # A name typed in the list, or found another way, can leave a
+                # single unnamed commander for a name seen with several.
+                unknown = frozenset(self._unknown_saved_ids())
+                if unknown != getattr(self, "_candidates_unknown_seen", None):
+                    self._candidates_unknown_seen = unknown
+                    self._candidates_due = True
+            if self._candidates_due:
+                self._candidates_due = False
+                self._name_from_candidates()
+            if time.monotonic() - self._candidates_saved_at >= _SAVE_INTERVAL_SECONDS:
+                self._candidates_saved_at = time.monotonic()
+                self.name_candidates.save()
+        except Exception:
+            log.exception("Name matching across visits failed")
+
+    def _saved_name_keys(self) -> set[str]:
+        keys = set()
+        for info in self.seen_data.values():
+            if not isinstance(info, dict):
+                continue
+            for name in [info.get("name")] + list(info.get("aliases") or []):
+                if isinstance(name, str) and not is_unknown_name(name):
+                    keys.add(name_key(name))
+        return keys
+
+    def _unknown_saved_ids(self) -> set[str]:
+        return {
+            str(cid) for cid, info in self.seen_data.items()
+            if isinstance(info, dict) and is_unknown_name(info.get("name"))
+        }
+
+    def _name_from_candidates(self) -> None:
+        assignments = self.name_candidates.infer(self._unknown_saved_ids(), self._saved_name_keys())
+        updated = []
+        for cmdr_id, name in assignments:
+            info = self.seen_data.get(cmdr_id)
+            if not isinstance(info, dict) or not is_unknown_name(info.get("name")):
+                continue
+            # A journal spelling of a saved commander (case, 0/o, one letter off)
+            # belongs to that commander, not to an unnamed one.
+            if self.resolve_commander(name) is not None:
+                continue
+            info["name"] = name
+            updated.append(info)
+            log.info("Named commander %s as %s: the only unnamed commander present every time that name was seen", cmdr_id, name)
+            try:
+                self.recorder.record("named", {"id": cmdr_id, "name": name, "how": "visits"})
+            except Exception:
+                pass
+        if not updated:
+            return
+        self._unknown_cache = None
+        self._shared_cache = None
+        self.save_seen_commanders()
+        if self._gui_listener:
+            try:
+                self._gui_listener(updated)
+            except Exception:
+                log.exception("Failed to show names matched across visits")
+
+    def candidate_names(self, cmdr_id) -> list[str]:
+        """Names this unnamed commander could have, for the Seen Commanders list.
+
+        Built for every unnamed id at once and reused for two seconds, so the
+        list can ask row by row."""
+        now = time.monotonic()
+        cached = self._unknown_cache
+        if cached is None or now - cached[0] > 2.0:
+            index = self.name_candidates.candidates_by_id(self._unknown_saved_ids())
+            cached = (now, index)
+            self._unknown_cache = cached
+        return list(cached[1].get(str(cmdr_id), ()))
+
+    def _note_candidate_names(self, entry: dict) -> None:
+        """Remember names that put someone in this instance and match no saved commander."""
+        try:
+            for kind, name in journal_player_names(entry):
+                if kind not in EVIDENCE_KINDS or self.name_candidates.heard_this_visit(name):
+                    continue
+                if self.resolve_commander(name) is not None:
+                    continue
+                self.name_candidates.note_heard(kind, name, ())
+        except Exception:
+            log.exception("Could not note a name for matching across visits")
 
     def _announced_unknowns(self) -> list[str]:
         """Announced contacts in this instance whose display name is still unknown."""
@@ -3789,6 +3908,8 @@ class CommanderHistoryManager:
         # stay on the leave snapshot, which keeps that re-list quiet.
         location.supercruise_dropped.update({cid: now for cid in dropped if cid not in location.leave_snapshot})
         location.supercruise_arrivals = set()
+        # Normal space after the drop is a new instance for name matching.
+        self.close_name_visit()
         # The commander who pulled you out, or who you pulled out, is in this
         # instance. Record them now so a later Met epoch is not a new arrival.
         if target and location.state != 1:
@@ -3977,6 +4098,10 @@ class CommanderHistoryManager:
         self.flush_seen_commanders(force=True)
         self.flush_instance_seen(force=True)
         try:
+            self.name_candidates.save()
+        except Exception:
+            log.exception("Could not save name_candidates.json")
+        try:
             self.recorder.close()
         except Exception:
             pass
@@ -3996,6 +4121,7 @@ class CommanderHistoryManager:
                     self.aggregated_commanders,
                     self.release_stale_pending,
                     self._resolve_unknown_names,
+                    self._note_candidates_tick,
                     self._apply_kill_tally if self._tick % 7 == 0 else None,
                     self._expire_quiet_presence,
                     self.flush_instance_seen,

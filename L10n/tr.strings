@@ -504,3 +504,9 @@
 /* ▶ Play */
 "▶ Play" = "▶ Çal";
 
+
+/* could be {NAMES} */
+"could be {NAMES}" = "belki {NAMES}";
+
+/* Could be: */
+"Could be:" = "Belki:";

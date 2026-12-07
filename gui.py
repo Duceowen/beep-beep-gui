@@ -7,6 +7,7 @@ import tkinter as tk
 from tkinter import messagebox, ttk
 import tkinter.font as tkFont
 from beep_beep_config import config
+from commander_names import is_unknown_name
 from commander_history import backup_list_kind, describe_import_plan, history_inst, import_plan_lines, add_alias
 from beep_beep import beep_inst, sound_inst
 import clickthrough
@@ -2269,7 +2270,24 @@ class SeenCommandersGUI:
         
             popup.destroy()
   
-        tk.Button(popup, text=tl("Save"), command=save_popup_changes).grid(row=2, column=0, columnspan=2, pady=10)
+        options = []
+        if is_unknown_name(info.get("name")):
+            try:
+                options = history_inst.candidate_names(cmdr_id)
+            except Exception:
+                options = []
+        if options:
+            # Names seen with this commander. One click fills the name box.
+            tk.Label(popup, text=tl("Could be:")).grid(row=2, column=0, padx=5, pady=5, sticky="nw")
+            picks = tk.Frame(popup)
+            picks.grid(row=2, column=1, columnspan=2, padx=5, pady=5, sticky="w")
+            for index, option in enumerate(options[:8]):
+                tk.Button(
+                    picks,
+                    text=option,
+                    command=lambda value=option: (name_var.set(value), name_entry.focus_set()),
+                ).grid(row=index // 2, column=index % 2, padx=2, pady=2, sticky="w")
+        tk.Button(popup, text=tl("Save"), command=save_popup_changes).grid(row=3, column=0, columnspan=2, pady=10)
     
         def open_sound_menu(_event=None):
             try:
@@ -3247,8 +3265,37 @@ class SeenCommandersGUI:
             self._cell_snapshot = snapshot
         snapshot[cmdr_id] = tuple(values)
 
+    def _refresh_unknown_names(self):
+        """Keep the possible names on unnamed rows current as visits end."""
+        for cmdr_id, data in list(history_inst.seen_data.items()):
+            if not isinstance(data, dict) or not is_unknown_name(data.get("name")):
+                continue
+            item_id = self.tree_items.get(cmdr_id)
+            if not item_id:
+                continue
+            try:
+                text = self._shown_name(cmdr_id, data)
+                if self.tree.set(item_id, "name") != text:
+                    self.tree.set(item_id, "name", text)
+                    var = self.name_vars.get(cmdr_id)
+                    if var is not None:
+                        var.set(text)
+                    self._content_dirty = True
+            except Exception:
+                continue
+
     def _marked_name(self, cmdr_id, name: str) -> str:
-        """Saved name, with ' ?' when another saved row uses the same name."""
+        """Saved name, with ' ?' when another saved row uses the same name, and
+        the possible names on an unnamed row."""
+        if is_unknown_name(name):
+            try:
+                options = history_inst.candidate_names(cmdr_id)
+            except Exception:
+                options = []
+            if options:
+                shown = " / ".join(options[:4]) + (" / …" if len(options) > 4 else "")
+                return "%s (%s)" % (name, tl("could be {NAMES}").format(NAMES=shown))
+            return name
         try:
             shared = history_inst.shared_name_ids()
         except Exception:
@@ -3319,6 +3366,7 @@ class SeenCommandersGUI:
         if not isinstance(snapshot, dict):
             snapshot = {}
             self._cell_snapshot = snapshot
+        self._refresh_unknown_names()
         changed = False
         for cmdr_id, data in history_inst.seen_data.items():
             item_id = self.tree_items.get(cmdr_id)

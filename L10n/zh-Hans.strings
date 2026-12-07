@@ -504,3 +504,9 @@
 /* ▶ Play */
 "▶ Play" = "▶ 播放";
 
+
+/* could be {NAMES} */
+"could be {NAMES}" = "可能是 {NAMES}";
+
+/* Could be: */
+"Could be:" = "候选：";

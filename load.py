@@ -129,6 +129,7 @@ def plugin_start3(plugin_dir):
     log.info("Startup from journal: wing=%s session_start=%s", wing, session_start)
     history_inst.backup_seen_commanders()
     history_inst.load_seen_commanders()
+    history_inst.name_candidates.load()
     history_inst.subscribe_sound(beep_inst.handle_event)       
     history_inst.subscribe_gui(gui_inst.add_or_update_commander)
     history_inst.subscribe_overlay(announce_connected)
@@ -166,7 +167,7 @@ def _journal_entry(cmdrname: str, system: str, entry: dict, state: dict) -> None
         if not history_inst.take_journal_event(event, entry.get("timestamp")):
             # Mid-session StartUp can replay older journal lines. Record them,
             # but do not move location or start/finish jumps from the replay.
-            history_inst.note_journal_name(entry)
+            history_inst.note_journal_name(entry, live=False)
             return
     if event in ("SupercruiseEntry", "SupercruiseExit", "FSDJump", "Location", "PVPKill"):
         log.info("TIMING journal %s ts=%s recv=%.3f", event, entry.get("timestamp"), time.time())
