@@ -4,6 +4,7 @@ from commander_history import (
     read_current_system,
     read_in_supercruise,
     location,
+    note_journal_time,
 )
 from beep_beep import beep_inst
 from overlay_announcer import (
@@ -148,6 +149,14 @@ def plugin_app(parent):
 
 
 def journal_entry(cmdrname: str, is_beta: bool, system: str, station: str, entry: dict, state: dict) -> None:
+    began = time.perf_counter()
+    try:
+        _journal_entry(cmdrname, system, entry, state)
+    finally:
+        note_journal_time(entry.get("event") if isinstance(entry, dict) else None, (time.perf_counter() - began) * 1000.0)
+
+
+def _journal_entry(cmdrname: str, system: str, entry: dict, state: dict) -> None:
     try:
         history_inst.recorder.record_journal(entry)
     except Exception:

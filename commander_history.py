@@ -1,4 +1,5 @@
 import datetime
+import functools
 import json
 import os
 import platform
@@ -358,7 +359,10 @@ def backup_list_kind(name: str) -> str:
     return "Startup"
 
 
+@functools.lru_cache(maxsize=65536)
 def _has_hidden_chars(text: str) -> bool:
+    # Called for every saved name on every worker tick. The answer depends only
+    # on the text, so each name is checked once.
     return any(unicodedata.category(char) in _HIDDEN_CATEGORIES for char in text)
 
 
@@ -948,6 +952,97 @@ def row_has_name(info, key) -> bool:
         return False
     names = [info.get("name")] + list(info.get("aliases", []) or [])
     return any(isinstance(n, str) and name_key(n) == key for n in names)
+
+
+# Only log timing when something is slow enough to delay a beep, and at most
+# once per _SLOW_LOG_EVERY seconds per kind, so the log stays readable.
+_SLOW_TICK_MS = 150.0
+_LATE_WAKE_MS = 250.0
+_SLOW_POLL_MS = 100.0
+_SLOW_JOURNAL_MS = 100.0
+_SLOW_LOG_EVERY = 10.0
+
+
+class _SlowLog:
+    """Rate-limited SLOWTICK / SLOWPOLL / SLOWJOURNAL lines for timing problems."""
+
+    def __init__(self):
+        self._last: dict[str, float] = {}
+        self._skipped: dict[str, int] = {}
+        self._lock = threading.Lock()
+
+    def _allow(self, kind: str) -> tuple[bool, int]:
+        now = time.monotonic()
+        with self._lock:
+            if now - self._last.get(kind, -1e9) < _SLOW_LOG_EVERY:
+                self._skipped[kind] = self._skipped.get(kind, 0) + 1
+                return False, 0
+            self._last[kind] = now
+            return True, self._skipped.pop(kind, 0)
+
+    def tick(self, late_ms: float, total_ms: float, steps) -> None:
+        if total_ms < _SLOW_TICK_MS and late_ms < _LATE_WAKE_MS:
+            return
+        ok, skipped = self._allow("tick")
+        if not ok:
+            return
+        slowest = sorted(steps, key=lambda item: item[1], reverse=True)[:3]
+        log.warning(
+            "SLOWTICK worker took %.0f ms and woke %.0f ms late; slowest: %s (%d more since last report)",
+            total_ms,
+            max(0.0, late_ms),
+            ", ".join("%s=%.0f" % (name, ms) for name, ms in slowest),
+            skipped,
+        )
+
+    def poll(self, waited_ms: float, run_ms: float) -> None:
+        if waited_ms < _SLOW_POLL_MS and run_ms < _SLOW_POLL_MS:
+            return
+        ok, skipped = self._allow("poll")
+        if ok:
+            log.warning(
+                "SLOWPOLL EDMC thread waited %.0f ms for the worker, then read history for %.0f ms (%d more since last report)",
+                waited_ms,
+                run_ms,
+                skipped,
+            )
+
+    def journal(self, event, ms: float) -> None:
+        if ms < _SLOW_JOURNAL_MS:
+            return
+        ok, skipped = self._allow("journal")
+        if ok:
+            log.warning(
+                "SLOWJOURNAL Beep Beep took %.0f ms on %s (%d more since last report)",
+                ms,
+                event,
+                skipped,
+            )
+
+
+_slow_log = _SlowLog()
+
+
+def note_journal_time(event, ms: float) -> None:
+    """load.py reports how long Beep Beep spent on one journal line."""
+    _slow_log.journal(event, ms)
+
+
+class _LazyNameKeys:
+    """A known-name set built on the first membership test.
+
+    The resolver only asks it about names it is waiting on. Most worker ticks
+    have none, so the full scan of the saved list is skipped.
+    """
+
+    def __init__(self, build):
+        self._build = build
+        self._keys = None
+
+    def __contains__(self, key) -> bool:
+        if self._keys is None:
+            self._keys = self._build()
+        return key in self._keys
 
 
 class CommanderHistoryManager:
@@ -1795,9 +1890,16 @@ class CommanderHistoryManager:
         self._emit_fresh(fresh)
 
     def poll_history_now(self) -> None:
-        """Apply a CommanderHistory file that has already changed. No extra wait."""
+        """Apply a CommanderHistory file that has already changed. No extra wait.
+
+        Runs on EDMC's thread for every journal line, so a long wait for the
+        worker's lock is logged (SLOWPOLL)."""
         try:
-            self.aggregated_commanders()
+            began = time.perf_counter()
+            with self._agg_lock:
+                waited = time.perf_counter() - began
+                self._aggregated_commanders()
+            _slow_log.poll(waited * 1000.0, (time.perf_counter() - began - waited) * 1000.0)
         except Exception:
             log.exception("Immediate history read failed")
 
@@ -3336,7 +3438,7 @@ class CommanderHistoryManager:
             assignments = self._names.resolve(
                 unknown_ids,
                 time.time(),
-                self._known_name_keys(),
+                _LazyNameKeys(self._known_name_keys),
                 killed_unknown_ids=killed_unknown_ids,
                 new_wing_unknown_ids=new_wing_unknown_ids,
                 allow_kill=self.autofill_on_kill,
@@ -3882,19 +3984,30 @@ class CommanderHistoryManager:
     def worker_loop(self):
         while not self.worker_stop_event.is_set():
             try:
+                asleep = time.perf_counter()
                 if self.worker_stop_event.wait(HISTORY_POLL_SECONDS):
                     break
-                self._process_departures()
-                self.aggregated_commanders()
-                self.release_stale_pending()
-                self._resolve_unknown_names()
+                started = time.perf_counter()
+                late_ms = (started - asleep - HISTORY_POLL_SECONDS) * 1000.0
+                steps = []
                 self._tick += 1
-                if self._tick % 7 == 0:
-                    self._apply_kill_tally()
-                self._expire_quiet_presence()
-                self.flush_instance_seen()
-                self.flush_seen_commanders()
-                self._log_presence_changes()
+                for step in (
+                    self._process_departures,
+                    self.aggregated_commanders,
+                    self.release_stale_pending,
+                    self._resolve_unknown_names,
+                    self._apply_kill_tally if self._tick % 7 == 0 else None,
+                    self._expire_quiet_presence,
+                    self.flush_instance_seen,
+                    self.flush_seen_commanders,
+                    self._log_presence_changes,
+                ):
+                    if step is None:
+                        continue
+                    began = time.perf_counter()
+                    step()
+                    steps.append((step.__name__, (time.perf_counter() - began) * 1000.0))
+                _slow_log.tick(late_ms, (time.perf_counter() - started) * 1000.0, steps)
             except Exception:
                 log.exception("Exception in CommanderHistoryManager worker loop, continuing")
 

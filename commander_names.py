@@ -1,5 +1,6 @@
 """Match a journal commander name to one unknown ID."""
 
+import functools
 import json
 import os
 import re
@@ -45,6 +46,7 @@ def name_key(name: str) -> str:
 _CONFUSABLE = str.maketrans({"0": "o"})
 
 
+@functools.lru_cache(maxsize=65536)
 def confusable_key(name: str) -> str:
     """name_key with look-alike characters folded together (0 reads as o)."""
     return name_key(name).translate(_CONFUSABLE)
