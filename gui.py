@@ -436,15 +436,25 @@ class SeenCommandersGUI:
         return self.format_last_seen(info.get("last_seen"))
 
     def format_last_seen(self, ts_iso: str) -> str:
+        # The full list is redrawn every few seconds and most stamps do not
+        # change, so each stored stamp is converted to local text once.
+        memo = self.__dict__.setdefault("_seen_text_memo", {})
+        if isinstance(ts_iso, str):
+            cached = memo.get(ts_iso)
+            if cached is not None:
+                return cached
         try:
             ts = datetime.fromisoformat(ts_iso)
             if ts.tzinfo is None:
                 ts = ts.replace(tzinfo=timezone.utc)
             local = ts.astimezone()
-            return local.strftime(_win_datetime_format())
-        
+            text = local.strftime(_win_datetime_format())
         except (ValueError, TypeError):
-            return ts_iso            
+            return ts_iso
+        if len(memo) > 20000:
+            memo.clear()
+        memo[ts_iso] = text
+        return text
 
     
 
@@ -942,6 +952,8 @@ class SeenCommandersGUI:
 
     def refresh_language(self):
         """Show the language chosen in EDMC on windows that are already open."""
+        # Settings were applied: re-read the date format on the next redraw.
+        self._seen_text_memo = {}
         for widget, text in (
             (getattr(self, "_show_button", None), tl("Beep Beep")),
             (getattr(self, "_options_button", None), tl("Options")),
@@ -1192,6 +1204,7 @@ class SeenCommandersGUI:
         locked = {}
         tree = getattr(self, "tree", None)
         tree_ok = tree is not None and tree.winfo_exists()
+        column_values = self._distinct_cell_values(tree) if tree_ok else {}
         for col, label in COLUMN_LABELS:
             if col == "name":
                 continue
@@ -1205,16 +1218,60 @@ class SeenCommandersGUI:
                     self._text_px(tl("Last Seen {SECONDS}s ago").format(SECONDS=59)),
                 )
             if tree_ok:
-                for item in tree.get_children(""):
-                    try:
-                        value = tree.set(item, col)
-                    except Exception:
-                        continue
-                    widest = max(widest, self._text_px(value))
+                widest = max(widest, self._widest_cell(column_values.get(col, ())))
             locked[col] = widest + COLUMN_BUFFER
         self._locked_cache = locked
         self._content_dirty = False
         return locked
+
+    def _distinct_cell_values(self, tree) -> dict:
+        """Each column's distinct cell texts, reading every row once.
+
+        Asking Tk for one cell at a time cost four calls per row on every
+        content change, about 12,000 calls for a 3,000-row list.
+        """
+        wanted = [col for col, _label in COLUMN_LABELS if col != "name"]
+        found = {col: set() for col in wanted}
+        try:
+            items = tree.get_children("")
+        except Exception:
+            return found
+        for item in items:
+            try:
+                row = tree.set(item)
+            except Exception:
+                continue
+            for col in wanted:
+                value = row.get(col)
+                if value is not None:
+                    found[col].add(str(value))
+        return found
+
+    def _widest_cell(self, values) -> int:
+        """Pixel width of the widest text. The font is looked up once per call."""
+        if not values:
+            return 0
+        try:
+            font = tkFont.nametofont("TkDefaultFont")
+            prefix = (font.cget("family"), font.cget("size"))
+        except Exception:
+            return max(self._text_px(value) for value in values)
+        memo = self.__dict__.setdefault("_px_memo", {})
+        widest = 0
+        for value in values:
+            key = prefix + (value,)
+            px = memo.get(key)
+            if px is None:
+                if len(memo) > 20000:
+                    memo.clear()
+                try:
+                    px = font.measure(value)
+                except Exception:
+                    px = MIN_COL_WIDTH
+                memo[key] = px
+            if px > widest:
+                widest = px
+        return widest
 
     def _min_label_width(self, col):
         label = tl(dict(COLUMN_LABELS).get(col, col))
