@@ -243,7 +243,9 @@ class InterdictionCooldown(unittest.TestCase):
         self.assertEqual(len(calls), 1)
         self.assertEqual(calls[0][2], 60.0)
 
-    def test_commander_following_into_supercruise_beeps_once(self):
+    def test_relist_on_supercruise_entry_is_not_a_follow(self):
+        # 19 Nov: Max Falcon10 was re-listed as you entered supercruise and
+        # beeped as a follower; nothing showed they were in supercruise.
         h = fresh_history()
         add_row(h, "4760318", "Max Falcon10")
         location.system, location.state = "Sorbago", 0
@@ -257,7 +259,7 @@ class InterdictionCooldown(unittest.TestCase):
         h.remember_leave_snapshot()
         location.leave_instance()
         h.note_instance_reset()
-        self.assertEqual(h.sent, [["4760318"], ["4760318"]])
+        self.assertEqual(h.sent, [["4760318"]])
 
     def test_relist_after_a_real_presence_gap_beeps(self):
         h = fresh_history()
@@ -431,12 +433,14 @@ class KillReturnAfterSupercruise(unittest.TestCase):
         location.leave_instance()
         self.h.remember_leave_snapshot()
         self.h.note_instance_reset()
-        # Friend followed into supercruise; the killed commander stays quiet.
-        self.assertEqual(self.h.sent, [["2"]])
+        # The entry re-list is not a beep for the friend you left either
+        # (7 Dec: re-listed on entry, not in supercruise); the killed
+        # commander stays quiet.
+        self.assertEqual(self.h.sent, [])
         self.assertNotIn("1", self.h.machine.announced)
         self.h._gone["1"]["suppress_until"] = time.time() - 1
         feed(self.h, ["1", "2"], datetime.datetime(2026, 11, 15, 4, 24, 2))
-        self.assertEqual(self.h.sent, [["2"], ["1"]])
+        self.assertEqual(self.h.sent, [["1"]])
         self.h.sent.clear()
         feed(self.h, ["1"], datetime.datetime(2026, 11, 15, 4, 25, 0))
         self.assertEqual(self.h.sent, [])

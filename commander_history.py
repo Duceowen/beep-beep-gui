@@ -1854,22 +1854,19 @@ class CommanderHistoryManager:
             fresh = self.machine.commit(set(location.leave_snapshot))
             self._emit_fresh(fresh)
             return
-        followed = []
         if hyperspace:
             # The system you left is not a leave-snapshot filter. Only people
             # who were already with you stay out of the destination beep.
             departure = set(self.machine.present_before_jump)
         else:
+            # The game re-lists the people you are leaving as you enter
+            # supercruise, whether or not they come with you, so that re-list
+            # is not a beep. (A "followed you" beep here fired 10 times in the
+            # recordings; 9 had no sign the commander was in supercruise, two
+            # marked extra on 7 Dec.) An interdiction target who got away is
+            # announced by _take_escaped_target instead.
             departure = set(location.leave_snapshot)
-            # A commander who was in your normal-space instance and is re-listed
-            # on entering supercruise made the jump with you: beep once on entry.
-            followed = [
-                cid for cid in self.machine.staged
-                if cid in self.machine.present_before_jump
-            ]
         fresh = self.machine.commit(departure, preserve_announced=True)
-        if followed:
-            fresh = list(fresh) + [cid for cid in followed if cid not in fresh]
         if final:
             self.machine.jump_open = False
         self._emit_fresh(fresh)
