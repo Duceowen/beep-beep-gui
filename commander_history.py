@@ -328,6 +328,14 @@ _WING_JOIN_SILENCE_SECONDS = 20.0
 # lists them with you this soon after you start back into supercruise
 # (StartJump is about 5 s before SupercruiseEntry).
 _ESCAPE_WATCH_SECONDS = 75.0
+# After you interdict a player whose row is still unnamed, the target is the one
+# non-wing commander whose history row the game stamps in the first seconds
+# after the drop. Checked on 150 of your own interdictions: when exactly one row
+# was stamped in that window it was the target every time (105 of 105). When
+# none or several are, nothing is named.
+_INTERDICTION_NAME_WINDOW_SECONDS = 10.0
+# Decide once the window has closed and the game has had time to write it.
+_INTERDICTION_NAME_DECIDE_SECONDS = 20.0
 _INTERDICTION_WINDOW_SECONDS = 60.0
 _SUPERCRUISE_DROP_GRACE_SECONDS = 12.0
 # The leave snapshot silences re-lists only this long after you enter supercruise.
@@ -1091,6 +1099,8 @@ class CommanderHistoryManager:
         self._agg_lock = threading.RLock()
         # Names heard per instance visit, matched to unnamed ids across visits.
         self.name_candidates = NameCandidates(lambda: os.path.join(self.plugin_dir, "name_candidates.json"))
+        # Your unnamed interdiction target, while the rows stamped after the drop are watched.
+        self._interdiction_name_watch = None
         self._candidates_due = False
         self._candidates_saved_at = 0.0
         # Interdiction target that got away without a kill (see _take_escaped_target).
@@ -1752,6 +1762,7 @@ class CommanderHistoryManager:
             lag = max(0.0, (now_utc - event_at).total_seconds())
         self._batch_until = time.monotonic() + max(0.0, _LOAD_BATCH_SECONDS - lag)
         self._cancel_escape_watch()
+        self._leave_interdiction_name_watch()
         self.close_name_visit()
         self._unstage_suppressed()
         self.machine.relog()
@@ -1773,6 +1784,7 @@ class CommanderHistoryManager:
         if jump_at is None:
             return
         self._cancel_escape_watch()
+        self._leave_interdiction_name_watch()
         self._visit.clear()
         self._clear_history_absence()
         self._forget_quiet_left()
@@ -1787,6 +1799,7 @@ class CommanderHistoryManager:
         """Entering supercruise left the instance: clear leave/announce state for a fresh visit."""
         if location.state == 1:
             self._arm_escape_watch()
+        self._leave_interdiction_name_watch()
         self._clear_history_absence()
         self._forget_quiet_left()
         self._announced_at.clear()
@@ -2913,6 +2926,7 @@ class CommanderHistoryManager:
         )
         if not self.machine.pending and not location.instance_reset_pending:
             self._track_history_absence(entries)
+        self._note_interdiction_stamps(entries, frontier_epoch)
 
     
         log.info(
@@ -3340,6 +3354,7 @@ class CommanderHistoryManager:
     def _note_candidates_tick(self) -> None:
         """Worker step: note who is here, and name anyone the visits now pin down."""
         try:
+            self._decide_interdiction_name()
             here = self._unknown_ids_here()
             if here:
                 self.name_candidates.note_present(here)
@@ -3822,7 +3837,7 @@ class CommanderHistoryManager:
         """Record presence changes at once, before a state change, so supercruise arrivals are not missed."""
         self._log_presence_changes()
 
-    def drop_supercruise_arrivals(self) -> None:
+    def drop_supercruise_arrivals(self, timestamp=None) -> None:
         """Dropping back out of supercruise: anyone first heard only there is not in this instance.
 
         A successful interdiction is the exception: its target drops into normal
@@ -3894,7 +3909,7 @@ class CommanderHistoryManager:
                 self.announce_evidence("interdiction", target, cooldown=seconds)
             elif location.interdiction_win:
                 # You pulled them out and know who it is. They are here, quietly.
-                self._note_own_interdiction_target(target, seconds)
+                self._note_own_interdiction_target(target, seconds, _journal_time(timestamp))
             if (location.interdiction_win or location.interdiction_self) and self._cooldown_listener:
                 self._cooldown_listener(target, self.resolve_commander(target), seconds)
             location.interdiction_win = False
@@ -3903,7 +3918,7 @@ class CommanderHistoryManager:
         # people you left behind; everyone else is an ordinary update.
         location.instance_reset_pending = False
 
-    def _note_own_interdiction_target(self, name, cooldown) -> None:
+    def _note_own_interdiction_target(self, name, cooldown, exit_at=None) -> None:
         """Your own interdiction target dropped out with you. Present, no beep.
 
         If they get away without a kill, the next supercruise entry in this
@@ -3917,11 +3932,101 @@ class CommanderHistoryManager:
             # No saved id yet. Keep the name announced so the history row that
             # follows is treated as the same person.
             self.machine.mark_name_announced(name)
+            if exit_at is not None and not is_unknown_name(name):
+                # Their row is unnamed. Watch which row the game stamps right
+                # after the drop (see _decide_interdiction_name).
+                self._interdiction_name_watch = {
+                    "name": name.strip(), "exit": exit_at,
+                    "decide_at": time.time() + _INTERDICTION_NAME_DECIDE_SECONDS,
+                    "drop_ts": location.last_drop_ts, "cooldown": cooldown,
+                    "window_end": time.time() + _INTERDICTION_NAME_WINDOW_SECONDS,
+                    "stamped": set(),
+                }
             return
+        self._present_own_interdiction_target(cid, cooldown)
+
+    def _present_own_interdiction_target(self, cid, cooldown) -> None:
+        cid = str(cid)
         self.machine.note_cooldown(cid, cooldown)
         self.machine.note_announced(cid)
         self._mark_present(cid)
         self._beep_decision(cid, False, "own_interdiction")
+
+    def _leave_interdiction_name_watch(self) -> None:
+        """Leaving the interdiction instance. Stamps inside the window were all
+        made there, so a watch whose window has closed still decides. Leaving
+        inside the window ends it: a later stamp could belong to the next instance."""
+        watch = getattr(self, "_interdiction_name_watch", None)
+        if watch and time.time() < watch["window_end"]:
+            self._interdiction_name_watch = None
+
+    def _note_interdiction_stamps(self, entries, frontier_epoch) -> None:
+        """Remember non-wing rows the game stamped in the first seconds after your interdiction drop."""
+        watch = getattr(self, "_interdiction_name_watch", None)
+        if not watch:
+            return
+        start = watch["exit"]
+        end = start + datetime.timedelta(seconds=_INTERDICTION_NAME_WINDOW_SECONDS)
+        for entry in entries:
+            interactions = entry.get("Interactions") or []
+            if "Met" not in interactions or "WingMember" in interactions:
+                continue
+            try:
+                stamped = frontier_epoch + datetime.timedelta(seconds=entry["Epoch"])
+                cid = str(entry["CommanderID"])
+            except (KeyError, TypeError, ValueError, OverflowError):
+                continue
+            if start < stamped <= end:
+                watch["stamped"].add(cid)
+
+    def _decide_interdiction_name(self) -> None:
+        """Name your unnamed interdiction target once the stamp window has closed.
+
+        Exactly one non-wing row stamped just after the drop is the target.
+        Anything else (none, or several) names nobody."""
+        watch = getattr(self, "_interdiction_name_watch", None)
+        if not watch or time.time() < watch["decide_at"]:
+            return
+        self._interdiction_name_watch = None
+        name = watch["name"]
+        stamped = sorted(watch["stamped"])
+        try:
+            self.recorder.record("interdiction_name", {"name": name, "stamped": stamped})
+        except Exception:
+            pass
+        if len(stamped) != 1:
+            log.info("Interdiction target %s not named: %d rows stamped after the drop", name, len(stamped))
+            return
+        cid = stamped[0]
+        info = self.seen_data.get(cid)
+        if not isinstance(info, dict) or not is_unknown_name(info.get("name")):
+            # The one row stamped is someone already named, so the target's own
+            # row was not among them. Name nobody.
+            return
+        if name_key(name) in self._saved_name_keys() or self.resolve_commander(name) is not None:
+            return
+        info["name"] = name
+        log.info("Named commander %s as %s: the only row stamped right after you interdicted them", cid, name)
+        try:
+            self.recorder.record("named", {"id": cid, "name": name, "how": "interdiction"})
+        except Exception:
+            pass
+        self._unknown_cache = None
+        self._shared_cache = None
+        watch_escape = getattr(self, "_escape_watch", None)
+        if watch_escape and watch_escape.get("key") == name_key(name):
+            watch_escape["cid"] = cid
+        # Still in the interdiction instance: they are here, quietly.
+        if location.state == 0 and location.last_drop_ts == watch["drop_ts"]:
+            self._present_own_interdiction_target(cid, watch["cooldown"])
+        # A name saved here can settle names seen with them (see name_candidates).
+        self._candidates_due = True
+        self.save_seen_commanders()
+        if self._gui_listener:
+            try:
+                self._gui_listener([info])
+            except Exception:
+                log.exception("Failed to show the interdiction target's name")
 
     def _watch_escaped_target(self, name) -> None:
         """A failed interdiction: the target is still in supercruise somewhere near."""

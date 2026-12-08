@@ -230,7 +230,7 @@ def _journal_entry(cmdrname: str, system: str, entry: dict, state: dict) -> None
                 history_inst.clear_presence(entry.get("timestamp"))
         location.set(0, system, event)
         if event == "SupercruiseExit":
-            history_inst.drop_supercruise_arrivals()
+            history_inst.drop_supercruise_arrivals(entry.get("timestamp"))
 
         history_inst.trigger()
 
