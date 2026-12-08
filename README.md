@@ -32,6 +32,17 @@ Plays a sound when commanders appear around you in Elite Dangerous. Optional sta
 
 ## Changelog
 
+### 1.1.41
+
+- No more announcements of supercruise-only contacts as you drop out (the cause of extra beeps and overlay-only announcements)
+- Your own interdiction target no longer beeps on the drop; a target that got away beeps once when listed with you back in supercruise
+- No beep for the people you leave behind as you enter supercruise
+- Unknown commanders are named from names seen across visits (scans, local chat, interdictions, kills); the list shows "could be" names with a button for each
+- Your unnamed interdiction target is named from the row the game updates right after the drop, and others seen with them follow by elimination
+- Much faster: the history file is read once per write, the seen list redraws about 4x faster, and the worker does far less work per tick
+- Slow-tick, slow-poll and slow-journal warnings in the log for troubleshooting
+- Settings are saved atomically, and a missing or removed history file no longer breaks updates
+
 ### 1.1.40
 
 - Hide the Seen Commanders window during DSS (GuiFocus 9) and FSS (GuiFocus 10). Restores the previous position and stay-on-top state without taking focus. Options checkbox, on by default

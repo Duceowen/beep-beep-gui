@@ -4,6 +4,7 @@ from commander_history import (
     read_current_system,
     read_in_supercruise,
     location,
+    note_journal_time,
 )
 from beep_beep import beep_inst
 from overlay_announcer import (
@@ -128,6 +129,7 @@ def plugin_start3(plugin_dir):
     log.info("Startup from journal: wing=%s session_start=%s", wing, session_start)
     history_inst.backup_seen_commanders()
     history_inst.load_seen_commanders()
+    history_inst.name_candidates.load()
     history_inst.subscribe_sound(beep_inst.handle_event)       
     history_inst.subscribe_gui(gui_inst.add_or_update_commander)
     history_inst.subscribe_overlay(announce_connected)
@@ -148,6 +150,14 @@ def plugin_app(parent):
 
 
 def journal_entry(cmdrname: str, is_beta: bool, system: str, station: str, entry: dict, state: dict) -> None:
+    began = time.perf_counter()
+    try:
+        _journal_entry(cmdrname, system, entry, state)
+    finally:
+        note_journal_time(entry.get("event") if isinstance(entry, dict) else None, (time.perf_counter() - began) * 1000.0)
+
+
+def _journal_entry(cmdrname: str, system: str, entry: dict, state: dict) -> None:
     try:
         history_inst.recorder.record_journal(entry)
     except Exception:
@@ -157,7 +167,7 @@ def journal_entry(cmdrname: str, is_beta: bool, system: str, station: str, entry
         if not history_inst.take_journal_event(event, entry.get("timestamp")):
             # Mid-session StartUp can replay older journal lines. Record them,
             # but do not move location or start/finish jumps from the replay.
-            history_inst.note_journal_name(entry)
+            history_inst.note_journal_name(entry, live=False)
             return
     if event in ("SupercruiseEntry", "SupercruiseExit", "FSDJump", "Location", "PVPKill"):
         log.info("TIMING journal %s ts=%s recv=%.3f", event, entry.get("timestamp"), time.time())
@@ -220,7 +230,7 @@ def journal_entry(cmdrname: str, is_beta: bool, system: str, station: str, entry
                 history_inst.clear_presence(entry.get("timestamp"))
         location.set(0, system, event)
         if event == "SupercruiseExit":
-            history_inst.drop_supercruise_arrivals()
+            history_inst.drop_supercruise_arrivals(entry.get("timestamp"))
 
         history_inst.trigger()
 
@@ -301,7 +311,7 @@ def journal_entry(cmdrname: str, is_beta: bool, system: str, station: str, entry
 
     elif event == "ShipTargeted":
         # A locked player ship is in this instance, in normal space or supercruise.
-        # Announce on this line. Do not wait for CommanderHistory.
+        # Mark them present on this line without a beep (scans never beep).
         history_inst.note_ship_present(entry)
         history_inst.note_player_targets(entry)
         on_targeted_for_whois(entry, cmdrname)

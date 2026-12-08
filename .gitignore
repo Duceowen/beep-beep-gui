@@ -17,3 +17,4 @@ recordings/
 *.bak-*
 *.tmp
 
+name_candidates.json

@@ -504,3 +504,9 @@
 /* ▶ Play */
 "▶ Play" = "▶ Riproduci";
 
+
+/* could be {NAMES} */
+"could be {NAMES}" = "forse {NAMES}";
+
+/* Could be: */
+"Could be:" = "Forse:";

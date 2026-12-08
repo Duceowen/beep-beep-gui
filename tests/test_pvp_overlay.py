@@ -46,7 +46,13 @@ class PvpKillOverlay(unittest.TestCase):
         oa._initialised = True
         oa._define_group = mock.Mock()
         oa._pvp_group_ready = False
-        config.values = {"pvp_overlay": True}
+        # Patch the config overlay_announcer really reads. Another test module
+        # can replace the shared stub after overlay_announcer was imported.
+        cfg = _Config()
+        cfg.values = {"pvp_overlay": True}
+        self.config_patcher = mock.patch.object(oa, "config", cfg)
+        self.config_patcher.start()
+        self.addCleanup(self.config_patcher.stop)
         self.timer_patcher = mock.patch.object(oa.threading, "Timer")
         self.timer_cls = self.timer_patcher.start()
         self.timer_cls.return_value = mock.Mock()
@@ -80,7 +86,7 @@ class PvpKillOverlay(unittest.TestCase):
         self.assertEqual(kwargs["plugin_name"], oa.PLUGIN_NAME)
 
     def test_setting_off_sends_nothing(self):
-        config.values["pvp_overlay"] = False
+        oa.config.values["pvp_overlay"] = False
         oa.announce_pvp_kill("kill", "Target")
         self.assertEqual(self.sent, [])
 

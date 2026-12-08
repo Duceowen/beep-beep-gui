@@ -7,6 +7,7 @@ import tkinter as tk
 from tkinter import messagebox, ttk
 import tkinter.font as tkFont
 from beep_beep_config import config
+from commander_names import is_unknown_name
 from commander_history import backup_list_kind, describe_import_plan, history_inst, import_plan_lines, add_alias
 from beep_beep import beep_inst, sound_inst
 import clickthrough
@@ -436,15 +437,25 @@ class SeenCommandersGUI:
         return self.format_last_seen(info.get("last_seen"))
 
     def format_last_seen(self, ts_iso: str) -> str:
+        # The full list is redrawn every few seconds and most stamps do not
+        # change, so each stored stamp is converted to local text once.
+        memo = self.__dict__.setdefault("_seen_text_memo", {})
+        if isinstance(ts_iso, str):
+            cached = memo.get(ts_iso)
+            if cached is not None:
+                return cached
         try:
             ts = datetime.fromisoformat(ts_iso)
             if ts.tzinfo is None:
                 ts = ts.replace(tzinfo=timezone.utc)
             local = ts.astimezone()
-            return local.strftime(_win_datetime_format())
-        
+            text = local.strftime(_win_datetime_format())
         except (ValueError, TypeError):
-            return ts_iso            
+            return ts_iso
+        if len(memo) > 20000:
+            memo.clear()
+        memo[ts_iso] = text
+        return text
 
     
 
@@ -942,6 +953,8 @@ class SeenCommandersGUI:
 
     def refresh_language(self):
         """Show the language chosen in EDMC on windows that are already open."""
+        # Settings were applied: re-read the date format on the next redraw.
+        self._seen_text_memo = {}
         for widget, text in (
             (getattr(self, "_show_button", None), tl("Beep Beep")),
             (getattr(self, "_options_button", None), tl("Options")),
@@ -1192,6 +1205,7 @@ class SeenCommandersGUI:
         locked = {}
         tree = getattr(self, "tree", None)
         tree_ok = tree is not None and tree.winfo_exists()
+        column_values = self._distinct_cell_values(tree) if tree_ok else {}
         for col, label in COLUMN_LABELS:
             if col == "name":
                 continue
@@ -1205,16 +1219,60 @@ class SeenCommandersGUI:
                     self._text_px(tl("Last Seen {SECONDS}s ago").format(SECONDS=59)),
                 )
             if tree_ok:
-                for item in tree.get_children(""):
-                    try:
-                        value = tree.set(item, col)
-                    except Exception:
-                        continue
-                    widest = max(widest, self._text_px(value))
+                widest = max(widest, self._widest_cell(column_values.get(col, ())))
             locked[col] = widest + COLUMN_BUFFER
         self._locked_cache = locked
         self._content_dirty = False
         return locked
+
+    def _distinct_cell_values(self, tree) -> dict:
+        """Each column's distinct cell texts, reading every row once.
+
+        Asking Tk for one cell at a time cost four calls per row on every
+        content change, about 12,000 calls for a 3,000-row list.
+        """
+        wanted = [col for col, _label in COLUMN_LABELS if col != "name"]
+        found = {col: set() for col in wanted}
+        try:
+            items = tree.get_children("")
+        except Exception:
+            return found
+        for item in items:
+            try:
+                row = tree.set(item)
+            except Exception:
+                continue
+            for col in wanted:
+                value = row.get(col)
+                if value is not None:
+                    found[col].add(str(value))
+        return found
+
+    def _widest_cell(self, values) -> int:
+        """Pixel width of the widest text. The font is looked up once per call."""
+        if not values:
+            return 0
+        try:
+            font = tkFont.nametofont("TkDefaultFont")
+            prefix = (font.cget("family"), font.cget("size"))
+        except Exception:
+            return max(self._text_px(value) for value in values)
+        memo = self.__dict__.setdefault("_px_memo", {})
+        widest = 0
+        for value in values:
+            key = prefix + (value,)
+            px = memo.get(key)
+            if px is None:
+                if len(memo) > 20000:
+                    memo.clear()
+                try:
+                    px = font.measure(value)
+                except Exception:
+                    px = MIN_COL_WIDTH
+                memo[key] = px
+            if px > widest:
+                widest = px
+        return widest
 
     def _min_label_width(self, col):
         label = tl(dict(COLUMN_LABELS).get(col, col))
@@ -2212,7 +2270,24 @@ class SeenCommandersGUI:
         
             popup.destroy()
   
-        tk.Button(popup, text=tl("Save"), command=save_popup_changes).grid(row=2, column=0, columnspan=2, pady=10)
+        options = []
+        if is_unknown_name(info.get("name")):
+            try:
+                options = history_inst.candidate_names(cmdr_id)
+            except Exception:
+                options = []
+        if options:
+            # Names seen with this commander. One click fills the name box.
+            tk.Label(popup, text=tl("Could be:")).grid(row=2, column=0, padx=5, pady=5, sticky="nw")
+            picks = tk.Frame(popup)
+            picks.grid(row=2, column=1, columnspan=2, padx=5, pady=5, sticky="w")
+            for index, option in enumerate(options[:8]):
+                tk.Button(
+                    picks,
+                    text=option,
+                    command=lambda value=option: (name_var.set(value), name_entry.focus_set()),
+                ).grid(row=index // 2, column=index % 2, padx=2, pady=2, sticky="w")
+        tk.Button(popup, text=tl("Save"), command=save_popup_changes).grid(row=3, column=0, columnspan=2, pady=10)
     
         def open_sound_menu(_event=None):
             try:
@@ -3190,8 +3265,37 @@ class SeenCommandersGUI:
             self._cell_snapshot = snapshot
         snapshot[cmdr_id] = tuple(values)
 
+    def _refresh_unknown_names(self):
+        """Keep the possible names on unnamed rows current as visits end."""
+        for cmdr_id, data in list(history_inst.seen_data.items()):
+            if not isinstance(data, dict) or not is_unknown_name(data.get("name")):
+                continue
+            item_id = self.tree_items.get(cmdr_id)
+            if not item_id:
+                continue
+            try:
+                text = self._shown_name(cmdr_id, data)
+                if self.tree.set(item_id, "name") != text:
+                    self.tree.set(item_id, "name", text)
+                    var = self.name_vars.get(cmdr_id)
+                    if var is not None:
+                        var.set(text)
+                    self._content_dirty = True
+            except Exception:
+                continue
+
     def _marked_name(self, cmdr_id, name: str) -> str:
-        """Saved name, with ' ?' when another saved row uses the same name."""
+        """Saved name, with ' ?' when another saved row uses the same name, and
+        the possible names on an unnamed row."""
+        if is_unknown_name(name):
+            try:
+                options = history_inst.candidate_names(cmdr_id)
+            except Exception:
+                options = []
+            if options:
+                shown = " / ".join(options[:4]) + (" / …" if len(options) > 4 else "")
+                return "%s (%s)" % (name, tl("could be {NAMES}").format(NAMES=shown))
+            return name
         try:
             shared = history_inst.shared_name_ids()
         except Exception:
@@ -3262,6 +3366,7 @@ class SeenCommandersGUI:
         if not isinstance(snapshot, dict):
             snapshot = {}
             self._cell_snapshot = snapshot
+        self._refresh_unknown_names()
         changed = False
         for cmdr_id, data in history_inst.seen_data.items():
             item_id = self.tree_items.get(cmdr_id)

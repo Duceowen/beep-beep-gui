@@ -504,3 +504,9 @@
 /* ▶ Play */
 "▶ Play" = "▶ 재생";
 
+
+/* could be {NAMES} */
+"could be {NAMES}" = "{NAMES} 중 하나";
+
+/* Could be: */
+"Could be:" = "후보:";

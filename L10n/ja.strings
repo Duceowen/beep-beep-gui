@@ -504,3 +504,9 @@
 /* ▶ Play */
 "▶ Play" = "▶ 再生";
 
+
+/* could be {NAMES} */
+"could be {NAMES}" = "{NAMES} のいずれか";
+
+/* Could be: */
+"Could be:" = "候補:";

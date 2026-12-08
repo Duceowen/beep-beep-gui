@@ -856,14 +856,12 @@ class BeepBeep:
         possible_sounds: list[str] = []
         possible_names: list[str] = []
     
-        touched_saved = False
         for entry in info:
             cmdr_id = entry["commander_id"]
             existing = history_inst.seen_data.get(cmdr_id)
             if isinstance(existing, dict):
+                # Read only: playing a sound does not change the saved row.
                 selected = existing.get("sound", sound_inst.neutral)
-                history_inst.seen_data[cmdr_id] = existing
-                touched_saved = True
             else:
                 # Journal evidence can beep before a history row exists.
                 # Do not invent a seen_commanders row for that.
@@ -874,8 +872,6 @@ class BeepBeep:
             possible_names.append(str(entry.get("name") or cmdr_id))
     
         if possible_sounds:
-            if touched_saved:
-                history_inst.save_seen_commanders()
             if len(possible_sounds) > self.sounds:
                 log.info(
                     "Sound cap %d: not played for %s",
@@ -895,6 +891,9 @@ class BeepBeep:
             with self._play_lock:
                 if self.mute:
                     return
+                # Keep only timers that have not fired yet. The list is for
+                # stop_playback, and used to grow by one per beep all session.
+                self._timers = [t for t in self._timers if t.is_alive()]
                 self._timers.append(timer)
             timer.start()
            

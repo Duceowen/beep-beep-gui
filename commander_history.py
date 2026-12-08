@@ -1,4 +1,5 @@
 import datetime
+import functools
 import json
 import os
 import platform
@@ -12,6 +13,7 @@ from logutil import log
 from beep_beep_config import config
 from i18n import tl
 from session_recorder import SessionRecorder
+from name_candidates import EVIDENCE_KINDS, NameCandidates
 from instance_machine import (
     HISTORY_POLL_SECONDS,
     INTERDICTION_SUCCESS_COOLDOWN,
@@ -322,9 +324,19 @@ _ABSENCE_CREDIT_SECONDS = 120.0
 _RETURN_MET_GAP_SECONDS = 900.0
 _LEAVE_MEMORY_SECONDS = 600.0
 _WING_JOIN_SILENCE_SECONDS = 20.0
+# After an interdiction without a kill, the target is announced if the game
+# lists them with you this soon after you start back into supercruise
+# (StartJump is about 5 s before SupercruiseEntry).
+_ESCAPE_WATCH_SECONDS = 75.0
+# After you interdict a player whose row is still unnamed, the target is the one
+# non-wing commander whose history row the game stamps in the first seconds
+# after the drop. Checked on 150 of your own interdictions: when exactly one row
+# was stamped in that window it was the target every time (105 of 105). When
+# none or several are, nothing is named.
+_INTERDICTION_NAME_WINDOW_SECONDS = 10.0
+# Decide once the window has closed and the game has had time to write it.
+_INTERDICTION_NAME_DECIDE_SECONDS = 20.0
 _INTERDICTION_WINDOW_SECONDS = 60.0
-# A failed interdiction drops you out of supercruise within seconds. Past this, ignore it.
-_FAILED_INTERDICTION_DROP_SECONDS = 30.0
 _SUPERCRUISE_DROP_GRACE_SECONDS = 12.0
 # The leave snapshot silences re-lists only this long after you enter supercruise.
 # A commander who reappears after that is treated as a new arrival and beeps.
@@ -360,7 +372,10 @@ def backup_list_kind(name: str) -> str:
     return "Startup"
 
 
+@functools.lru_cache(maxsize=65536)
 def _has_hidden_chars(text: str) -> bool:
+    # Called for every saved name on every worker tick. The answer depends only
+    # on the text, so each name is checked once.
     return any(unicodedata.category(char) in _HIDDEN_CATEGORIES for char in text)
 
 
@@ -675,42 +690,6 @@ def read_session_state(journal_dir: str | None = None) -> tuple[bool | None, dat
 
 
 _SYSTEM_EVENTS = frozenset(("Location", "FSDJump", "SupercruiseEntry", "SupercruiseExit", "CarrierJump", "LoadGame", "StartUp", "Docked"))
-_SUPERCRUISE_STATE_EVENTS = frozenset(("SupercruiseEntry", "SupercruiseExit", "StartJump", "FSDJump", "CarrierJump", "Location", "StartUp", "LoadGame", "Shutdown", "ShutDown"))
-
-
-def journal_in_supercruise(journal_dir: str | None = None) -> bool:
-    """True when the newest journal's last supercruise-related event is SupercruiseEntry.
-
-    The game's listing can reach the plugin a second before the journal entry is handled,
-    so this lets a listing that arrives during the entry be treated as still in the instance."""
-    journal_dir = journal_dir if journal_dir is not None else edmc_journal_dir()
-    if not journal_dir or not os.path.isdir(journal_dir):
-        return False
-    try:
-        names = [name for name in os.listdir(journal_dir) if _JOURNAL_FILE.match(name)]
-    except OSError:
-        return False
-    if not names:
-        return False
-    path = os.path.join(journal_dir, max(names))
-    try:
-        with open(path, "rb") as handle:
-            handle.seek(0, os.SEEK_END)
-            size = handle.tell()
-            handle.seek(max(0, size - _JOURNAL_TAIL_BYTES))
-            tail = handle.read()
-    except OSError:
-        return False
-    for raw in reversed(tail.splitlines()):
-        if b'"event"' not in raw:
-            continue
-        try:
-            event = json.loads(raw).get("event")
-        except (ValueError, AttributeError):
-            continue
-        if event in _SUPERCRUISE_STATE_EVENTS:
-            return event == "SupercruiseEntry"
-    return False
 
 
 def _last_location_entry(journal_dir: str | None = None) -> dict | None:
@@ -952,6 +931,97 @@ def row_has_name(info, key) -> bool:
     return any(isinstance(n, str) and name_key(n) == key for n in names)
 
 
+# Only log timing when something is slow enough to delay a beep, and at most
+# once per _SLOW_LOG_EVERY seconds per kind, so the log stays readable.
+_SLOW_TICK_MS = 150.0
+_LATE_WAKE_MS = 250.0
+_SLOW_POLL_MS = 100.0
+_SLOW_JOURNAL_MS = 100.0
+_SLOW_LOG_EVERY = 10.0
+
+
+class _SlowLog:
+    """Rate-limited SLOWTICK / SLOWPOLL / SLOWJOURNAL lines for timing problems."""
+
+    def __init__(self):
+        self._last: dict[str, float] = {}
+        self._skipped: dict[str, int] = {}
+        self._lock = threading.Lock()
+
+    def _allow(self, kind: str) -> tuple[bool, int]:
+        now = time.monotonic()
+        with self._lock:
+            if now - self._last.get(kind, -1e9) < _SLOW_LOG_EVERY:
+                self._skipped[kind] = self._skipped.get(kind, 0) + 1
+                return False, 0
+            self._last[kind] = now
+            return True, self._skipped.pop(kind, 0)
+
+    def tick(self, late_ms: float, total_ms: float, steps) -> None:
+        if total_ms < _SLOW_TICK_MS and late_ms < _LATE_WAKE_MS:
+            return
+        ok, skipped = self._allow("tick")
+        if not ok:
+            return
+        slowest = sorted(steps, key=lambda item: item[1], reverse=True)[:3]
+        log.warning(
+            "SLOWTICK worker took %.0f ms and woke %.0f ms late; slowest: %s (%d more since last report)",
+            total_ms,
+            max(0.0, late_ms),
+            ", ".join("%s=%.0f" % (name, ms) for name, ms in slowest),
+            skipped,
+        )
+
+    def poll(self, waited_ms: float, run_ms: float) -> None:
+        if waited_ms < _SLOW_POLL_MS and run_ms < _SLOW_POLL_MS:
+            return
+        ok, skipped = self._allow("poll")
+        if ok:
+            log.warning(
+                "SLOWPOLL EDMC thread waited %.0f ms for the worker, then read history for %.0f ms (%d more since last report)",
+                waited_ms,
+                run_ms,
+                skipped,
+            )
+
+    def journal(self, event, ms: float) -> None:
+        if ms < _SLOW_JOURNAL_MS:
+            return
+        ok, skipped = self._allow("journal")
+        if ok:
+            log.warning(
+                "SLOWJOURNAL Beep Beep took %.0f ms on %s (%d more since last report)",
+                ms,
+                event,
+                skipped,
+            )
+
+
+_slow_log = _SlowLog()
+
+
+def note_journal_time(event, ms: float) -> None:
+    """load.py reports how long Beep Beep spent on one journal line."""
+    _slow_log.journal(event, ms)
+
+
+class _LazyNameKeys:
+    """A known-name set built on the first membership test.
+
+    The resolver only asks it about names it is waiting on. Most worker ticks
+    have none, so the full scan of the saved list is skipped.
+    """
+
+    def __init__(self, build):
+        self._build = build
+        self._keys = None
+
+    def __contains__(self, key) -> bool:
+        if self._keys is None:
+            self._keys = self._build()
+        return key in self._keys
+
+
 class CommanderHistoryManager:
     def __init__(self):
         self.plugin_dir = os.path.dirname(__file__)
@@ -963,6 +1033,8 @@ class CommanderHistoryManager:
         self._missing_history_logged = False
         self.json_file_path = os.path.join(self.plugin_dir, "seen_commanders.json")
         self.last_modified_timestamp: datetime.datetime = datetime.datetime.min
+        # Raw mtime of the last CommanderHistory write that was read (see aggregate_most_recent_commanders).
+        self._history_mtime: float | None = None
         self._gui_listener: Callable[[dict], None] | None = None
         self._sound_listener: Callable[[dict], None] | None = None
         self._overlay_listener: Callable[[list], None] | None = None
@@ -1025,6 +1097,15 @@ class CommanderHistoryManager:
         self.recorder = SessionRecorder(lambda: self.plugin_dir)
         self.machine = InstanceMachine()
         self._agg_lock = threading.RLock()
+        # Names heard per instance visit, matched to unnamed ids across visits.
+        self.name_candidates = NameCandidates(lambda: os.path.join(self.plugin_dir, "name_candidates.json"))
+        # Your unnamed interdiction target, while the rows stamped after the drop are watched.
+        self._interdiction_name_watch = None
+        self._candidates_due = False
+        self._candidates_saved_at = 0.0
+        # Interdiction target that got away without a kill (see _take_escaped_target).
+        self._escape_watch: dict | None = None
+        self._unknown_cache: tuple[float, frozenset] | None = None
 
     def set_session_start(
         self,
@@ -1155,10 +1236,8 @@ class CommanderHistoryManager:
             return self._beep_decision(cmdr_id, False, "load_batch")
         if self._wing_join_name_silent(name if name is not None else self._name_for(cmdr_id)):
             return self._beep_decision(cmdr_id, False, "wing_join")
-        if location.state != 1 and journal_in_supercruise():
-            # The game's listing beat the SupercruiseEntry event. They are still in the instance you are leaving.
-            log.info("Not announcing %s (id %s): listed as you entered supercruise", self._name_for(cmdr_id), cmdr_id)
-            return self._beep_decision(cmdr_id, False, "sc_entry_list")
+        # A listing that beats the SupercruiseEntry line is held by the jump
+        # staging (StartJump sets pending), so the journal file is not re-read here.
         return self._should_announce(cmdr_id, time.monotonic())
 
     def _consume_presence_gap(self, cmdr_id) -> bool:
@@ -1544,7 +1623,9 @@ class CommanderHistoryManager:
             self.machine.killed.discard(cid)
             self.machine.seen_ids.discard(cid)
             self.save_seen_commanders()
+        self.name_candidates.forget_id(cid)
         self._shared_cache = None
+        self._unknown_cache = None
         name = info.get("name") if isinstance(info, dict) else None
         log.info("Removed %s (id %s) from the seen list", name, cid)
         return name if isinstance(name, str) else cid
@@ -1680,6 +1761,9 @@ class CommanderHistoryManager:
             now_utc = datetime.datetime.now(datetime.timezone.utc).replace(tzinfo=None)
             lag = max(0.0, (now_utc - event_at).total_seconds())
         self._batch_until = time.monotonic() + max(0.0, _LOAD_BATCH_SECONDS - lag)
+        self._cancel_escape_watch()
+        self._leave_interdiction_name_watch()
+        self.close_name_visit()
         self._unstage_suppressed()
         self.machine.relog()
         location.instance_reset_pending = False
@@ -1699,6 +1783,8 @@ class CommanderHistoryManager:
         jump_at = _journal_time(timestamp)
         if jump_at is None:
             return
+        self._cancel_escape_watch()
+        self._leave_interdiction_name_watch()
         self._visit.clear()
         self._clear_history_absence()
         self._forget_quiet_left()
@@ -1711,6 +1797,9 @@ class CommanderHistoryManager:
 
     def note_instance_reset(self) -> None:
         """Entering supercruise left the instance: clear leave/announce state for a fresh visit."""
+        if location.state == 1:
+            self._arm_escape_watch()
+        self._leave_interdiction_name_watch()
         self._clear_history_absence()
         self._forget_quiet_left()
         self._announced_at.clear()
@@ -1721,6 +1810,10 @@ class CommanderHistoryManager:
     def note_transition_pending(self, jump_type=None) -> None:
         """StartJump: hold history rows until the jump actually completes."""
         hyperspace = str(jump_type or "").strip().lower() == "hyperspace"
+        if hyperspace:
+            self._cancel_escape_watch()
+        else:
+            self._arm_escape_watch()
         if self.machine.jump_open or self.machine.pending or self.machine.staged:
             # A second jump must not keep the previous system's staged rows.
             self._finish_open_jump(hyperspace=getattr(self, "_pending_hyperspace", False))
@@ -1774,30 +1867,34 @@ class CommanderHistoryManager:
             fresh = self.machine.commit(set(location.leave_snapshot))
             self._emit_fresh(fresh)
             return
-        followed = []
         if hyperspace:
             # The system you left is not a leave-snapshot filter. Only people
             # who were already with you stay out of the destination beep.
             departure = set(self.machine.present_before_jump)
         else:
+            # The game re-lists the people you are leaving as you enter
+            # supercruise, whether or not they come with you, so that re-list
+            # is not a beep. (A "followed you" beep here fired 10 times in the
+            # recordings; 9 had no sign the commander was in supercruise, two
+            # marked extra on 7 Dec.) An interdiction target who got away is
+            # announced by _take_escaped_target instead.
             departure = set(location.leave_snapshot)
-            # A commander who was in your normal-space instance and is re-listed
-            # on entering supercruise made the jump with you: beep once on entry.
-            followed = [
-                cid for cid in self.machine.staged
-                if cid in self.machine.present_before_jump
-            ]
         fresh = self.machine.commit(departure, preserve_announced=True)
-        if followed:
-            fresh = list(fresh) + [cid for cid in followed if cid not in fresh]
         if final:
             self.machine.jump_open = False
         self._emit_fresh(fresh)
 
     def poll_history_now(self) -> None:
-        """Apply a CommanderHistory file that has already changed. No extra wait."""
+        """Apply a CommanderHistory file that has already changed. No extra wait.
+
+        Runs on EDMC's thread for every journal line, so a long wait for the
+        worker's lock is logged (SLOWPOLL)."""
         try:
-            self.aggregated_commanders()
+            began = time.perf_counter()
+            with self._agg_lock:
+                waited = time.perf_counter() - began
+                self._aggregated_commanders()
+            _slow_log.poll(waited * 1000.0, (time.perf_counter() - began - waited) * 1000.0)
         except Exception:
             log.exception("Immediate history read failed")
 
@@ -2683,11 +2780,26 @@ class CommanderHistoryManager:
         if not abs_paths:
             return None
     
-        file_mtimes = {f: os.path.getmtime(f) for f in abs_paths if os.path.getsize(f) > 0}
-    
+        file_mtimes = {}
+        for path in abs_paths:
+            try:
+                if os.path.getsize(path) > 0:
+                    file_mtimes[path] = os.path.getmtime(path)
+            except OSError:
+                # The game can replace the file between the listing and this check.
+                continue
+        if not file_mtimes:
+            return None
+
         latest_timestamp = self.last_modified_timestamp
-    
+        # Compare the raw float mtimes. A datetime round trip loses the 100 ns
+        # part of a Windows mtime, so the same file looked newer on about a third
+        # of writes and was re-read on every 50 ms tick. datetime.min also raised
+        # on .timestamp() when no history file existed at startup.
+        last_mtime = getattr(self, "_history_mtime", None)
+
         if first_run:
+            abs_paths = list(file_mtimes)
             files_to_process = abs_paths
             combined_data = {}
         
@@ -2712,8 +2824,7 @@ class CommanderHistoryManager:
         else:
             files_to_process = [
                 f for f, mtime in file_mtimes.items()
-                if not self.last_modified_timestamp
-                   or (lambda ts: ts is not None and mtime > ts)(getattr(self.last_modified_timestamp, "timestamp", lambda: None)())
+                if last_mtime is None or mtime > last_mtime
             ]
             if not files_to_process:
                 return None
@@ -2728,7 +2839,12 @@ class CommanderHistoryManager:
 
     
             latest_timestamp = datetime.datetime.fromtimestamp(file_mtimes[newest_file])
-    
+
+        # Remember this write even when the contents did not change, so an
+        # unchanged rewrite is not read again on every tick.
+        self._history_mtime = max(file_mtimes[f] for f in files_to_process if f in file_mtimes)
+        self.last_modified_timestamp = latest_timestamp
+
         if self.last_data != data_to_return:
             self.changed = True
             self.last_data = data_to_return
@@ -2738,8 +2854,7 @@ class CommanderHistoryManager:
     
         if self._trigger:
             self.data_received = True
-    
-        self.last_modified_timestamp = latest_timestamp
+
         return data_to_return
 
     def aggregated_commanders_load(self):
@@ -2797,6 +2912,7 @@ class CommanderHistoryManager:
         changed_entries: list[CommanderEntry] = []
         killed_unknown_ids = []
         new_wing_unknown_ids = []
+        updated_unknown: list[str] = []
     
         now_ts = time.time()
         jump_recent = location.jump_ts is not None and (now_ts - location.jump_ts <= 60)
@@ -2810,6 +2926,7 @@ class CommanderHistoryManager:
         )
         if not self.machine.pending and not location.instance_reset_pending:
             self._track_history_absence(entries)
+        self._note_interdiction_stamps(entries, frontier_epoch)
 
     
         log.info(
@@ -2833,6 +2950,10 @@ class CommanderHistoryManager:
             existing, skip = self._row_for_sighting(cmdr_id, ts)
             if skip:
                 continue
+            if not isinstance(existing, dict) or is_unknown_name(existing.get("name")):
+                # The game updated this unnamed commander's row, so they share
+                # this instance even when the beep rules keep them silent.
+                updated_unknown.append(cmdr_id)
             previous_met = self._met_seen.get(cmdr_id)
             self._met_seen[cmdr_id] = ts
 
@@ -2854,6 +2975,32 @@ class CommanderHistoryManager:
             self.machine.index_name(cmdr_id, info.get("name") if isinstance(info.get("name"), str) else "")
             if isinstance(existing, dict):
                 self.machine.index_name(cmdr_id, existing.get("name") if isinstance(existing.get("name"), str) else "")
+
+            if not killed_now and self._take_escaped_target(cmdr_id, info.get("name")):
+                # The target you interdicted and did not kill is in supercruise
+                # with you: someone left to interdict. This beats every silence rule.
+                inst = location.get_instance().get(cmdr_id)
+                if not isinstance(inst, dict):
+                    location.add_instance(cmdr_id, state=location.state, system=location.system)
+                    inst = location.get_instance()[cmdr_id]
+                inst["here"] = True
+                inst["shown_now"] = True
+                inst["state"] = location.state
+                inst["system"] = location.system
+                self._announced_at[cmdr_id] = time.monotonic()
+                self.machine.note_announced(cmdr_id)
+                self._remember_sighting(info, existing)
+                self.seen_data[cmdr_id] = info
+                self.last_interactions[cmdr_id] = current_flags
+                changed_entries.append(info)
+                if self._wing_muted(cmdr_id):
+                    self._beep_decision(cmdr_id, False, "wing_muted")
+                    continue
+                self._beep_decision(cmdr_id, True, "escaped_interdiction")
+                info["seen_count"] = _safe_entry_int(existing, "seen_count", 0) + 1
+                connected_entries.append(info)
+                beeps_to_play.append(info)
+                continue
 
             if self.machine.pending and not killed_now:
                 self.machine.stage(cmdr_id)
@@ -2921,72 +3068,29 @@ class CommanderHistoryManager:
                     continue
                 self._gone[cmdr_id].pop("suppress_until", None)
 
-            kill_reset = (
-                killed_now
-                and "Killed" in current_flags
-                and (inst is not None or cmdr_id in location.jump_backup)
-            )
-            if kill_reset:
-                # A kill ends the visit only when this commander first gains
-                # the Killed flag. A recent PvP kill of someone else must not
-                # reset commanders whose Killed flag is already on record.
-                # Clear every presence record so the next sighting is a fresh
-                # arrival, and consume the kill marker so the return itself is
-                # not mistaken for another kill. This runs before jump
-                # suppression: a victim who followed you through a jump is
-                # still dead and can come back.
+            if killed_now:
+                # The history row just gained the Killed flag. A kill is not an
+                # arrival; the next sighting after the respawn window is. The
+                # journal PVPKill (note_kill) usually got here first.
+                was_here = inst is not None or cmdr_id in location.jump_backup
                 location.forget(cmdr_id)
                 rec = self._gone.setdefault(cmdr_id, {})
-                rec["kill_removed"] = True
-                location.pvp_kill_ts = None
-                location.pvp_kill_victim = None
+                if was_here:
+                    # Leaving the list by a kill is not a departure, and this
+                    # kill must not silence other commanders as pvp_kill_recent.
+                    rec["kill_removed"] = True
+                    location.pvp_kill_ts = None
+                    location.pvp_kill_victim = None
                 rec["departed"] = True
-                self.machine.note_killed(cmdr_id)
-                beep_this_commander = self._beep_decision(cmdr_id, False, "kill_reset")
                 rec["suppress_until"] = now_ts + _KILL_RESET_SUPPRESS_SECONDS
-                self.last_interactions[cmdr_id] = current_flags
-                self._remember_sighting(info, existing)
-                self.seen_data[cmdr_id] = info
-                changed_entries.append(info)
-                log.info(
-                    "Kill reset for %s; next sighting will be announced",
-                    info.get("name") or cmdr_id,
-                )
-                continue
-
-            if killed_now:
-                # A kill row is not an arrival, even when they were already off the list.
                 self.machine.note_killed(cmdr_id)
                 self._beep_decision(cmdr_id, False, "kill")
-                location.forget(cmdr_id)
-                rec = self._gone.setdefault(cmdr_id, {})
-                rec["departed"] = True
-                rec["suppress_until"] = now_ts + _KILL_RESET_SUPPRESS_SECONDS
                 self.last_interactions[cmdr_id] = current_flags
                 self._remember_sighting(info, existing)
                 self.seen_data[cmdr_id] = info
                 changed_entries.append(info)
                 continue
 
-            if jump_recent and cmdr_id in location.jump_backup:
-                prev = location.jump_backup[cmdr_id]
-                if prev.get("here", False):
-                    # CommanderHistory bumps Epoch for people still listed when
-                    # you jump. They did not jump in. Keep the new Epoch so the
-                    # same refresh is not announced after the jump window.
-                    if existing is not None:
-                        info["seen_count"] = _safe_entry_int(existing, "seen_count", 1)
-                    self._remember_sighting(info, existing)
-                    self.seen_data[cmdr_id] = info
-                    self.last_interactions[cmdr_id] = current_flags
-                    changed_entries.append(info)
-                    log.info(
-                        "Not announcing %s; they were already here when you jumped",
-                        info.get("name") or cmdr_id,
-                    )
-                    self._beep_decision(cmdr_id, False, "jump_backup")
-                    continue
-    
             if (is_wing and wing_recent) or self._wing_join_name_silent(info.get("name")):
                 # WingMember + recent wing change, or a named WingJoin/WingAdd/WingInvite mate.
                 # Name-based silence covers mates listed without WingMember (EddiesMinion class).
@@ -3106,6 +3210,8 @@ class CommanderHistoryManager:
                             
             self.last_interactions[cmdr_id] = current_flags
     
+        if updated_unknown:
+            self.name_candidates.note_present(updated_unknown, from_history=True)
         stored = set(self.seen_data)
         self._resolve_unknown_names(
             [cid for cid in killed_unknown_ids if cid in stored],
@@ -3215,10 +3321,12 @@ class CommanderHistoryManager:
             if kind == "scan":
                 self._establish_presence_by_name(name)
 
-    def note_journal_name(self, entry: dict) -> None:
+    def note_journal_name(self, entry: dict, live: bool = True) -> None:
         if not isinstance(entry, dict) or not journal_player_names(entry):
             # Most journal lines name no one. Skip them before the costly lookups.
             return
+        if live:
+            self._note_candidate_names(entry)
         self._touch_names([name for _kind, name in journal_player_names(entry)])
         try:
             self._names.note_journal(
@@ -3233,6 +3341,108 @@ class CommanderHistoryManager:
 
     def forget_pending_names(self) -> None:
         self._names.clear()
+        self.close_name_visit()
+
+    def close_name_visit(self) -> None:
+        """The instance ended: keep what was heard there, and match on the worker."""
+        try:
+            if self.name_candidates.close_visit():
+                self._candidates_due = True
+        except Exception:
+            log.exception("Could not record the names heard in this instance")
+
+    def _note_candidates_tick(self) -> None:
+        """Worker step: note who is here, and name anyone the visits now pin down."""
+        try:
+            self._decide_interdiction_name()
+            here = self._unknown_ids_here()
+            if here:
+                self.name_candidates.note_present(here)
+            if self._tick % 40 == 0:
+                # A name typed in the list, or found another way, can leave a
+                # single unnamed commander for a name seen with several.
+                unknown = frozenset(self._unknown_saved_ids())
+                if unknown != getattr(self, "_candidates_unknown_seen", None):
+                    self._candidates_unknown_seen = unknown
+                    self._candidates_due = True
+            if self._candidates_due:
+                self._candidates_due = False
+                self._name_from_candidates()
+            if time.monotonic() - self._candidates_saved_at >= _SAVE_INTERVAL_SECONDS:
+                self._candidates_saved_at = time.monotonic()
+                self.name_candidates.save()
+        except Exception:
+            log.exception("Name matching across visits failed")
+
+    def _saved_name_keys(self) -> set[str]:
+        keys = set()
+        for info in self.seen_data.values():
+            if not isinstance(info, dict):
+                continue
+            for name in [info.get("name")] + list(info.get("aliases") or []):
+                if isinstance(name, str) and not is_unknown_name(name):
+                    keys.add(name_key(name))
+        return keys
+
+    def _unknown_saved_ids(self) -> set[str]:
+        return {
+            str(cid) for cid, info in self.seen_data.items()
+            if isinstance(info, dict) and is_unknown_name(info.get("name"))
+        }
+
+    def _name_from_candidates(self) -> None:
+        assignments = self.name_candidates.infer(self._unknown_saved_ids(), self._saved_name_keys())
+        updated = []
+        for cmdr_id, name in assignments:
+            info = self.seen_data.get(cmdr_id)
+            if not isinstance(info, dict) or not is_unknown_name(info.get("name")):
+                continue
+            # A journal spelling of a saved commander (case, 0/o, one letter off)
+            # belongs to that commander, not to an unnamed one.
+            if self.resolve_commander(name) is not None:
+                continue
+            info["name"] = name
+            updated.append(info)
+            log.info("Named commander %s as %s: the only unnamed commander present every time that name was seen", cmdr_id, name)
+            try:
+                self.recorder.record("named", {"id": cmdr_id, "name": name, "how": "visits"})
+            except Exception:
+                pass
+        if not updated:
+            return
+        self._unknown_cache = None
+        self._shared_cache = None
+        self.save_seen_commanders()
+        if self._gui_listener:
+            try:
+                self._gui_listener(updated)
+            except Exception:
+                log.exception("Failed to show names matched across visits")
+
+    def candidate_names(self, cmdr_id) -> list[str]:
+        """Names this unnamed commander could have, for the Seen Commanders list.
+
+        Built for every unnamed id at once and reused for two seconds, so the
+        list can ask row by row."""
+        now = time.monotonic()
+        cached = self._unknown_cache
+        if cached is None or now - cached[0] > 2.0:
+            index = self.name_candidates.candidates_by_id(self._unknown_saved_ids())
+            cached = (now, index)
+            self._unknown_cache = cached
+        return list(cached[1].get(str(cmdr_id), ()))
+
+    def _note_candidate_names(self, entry: dict) -> None:
+        """Remember names that put someone in this instance and match no saved commander."""
+        try:
+            for kind, name in journal_player_names(entry):
+                if kind not in EVIDENCE_KINDS or self.name_candidates.heard_this_visit(name):
+                    continue
+                if self.resolve_commander(name) is not None:
+                    continue
+                self.name_candidates.note_heard(kind, name, ())
+        except Exception:
+            log.exception("Could not note a name for matching across visits")
 
     def _announced_unknowns(self) -> list[str]:
         """Announced contacts in this instance whose display name is still unknown."""
@@ -3318,7 +3528,7 @@ class CommanderHistoryManager:
             assignments = self._names.resolve(
                 unknown_ids,
                 time.time(),
-                self._known_name_keys(),
+                _LazyNameKeys(self._known_name_keys),
                 killed_unknown_ids=killed_unknown_ids,
                 new_wing_unknown_ids=new_wing_unknown_ids,
                 allow_kill=self.autofill_on_kill,
@@ -3427,7 +3637,7 @@ class CommanderHistoryManager:
             )
 
     def note_player_targets(self, entry) -> None:
-        """Announce each targeted player commander on this journal line."""
+        """Mark each targeted player commander present on this journal line. Never beeps."""
         try:
             from commander_names import journal_player_names
             names = [name for kind, name in journal_player_names(entry) if kind == "scan" and name]
@@ -3459,6 +3669,7 @@ class CommanderHistoryManager:
         The victim is not announced again until the respawn window has passed."""
         if not isinstance(victim, str) or not victim.strip():
             return
+        self._cancel_escape_watch(victim)
         key = name_key(victim)
         resolved = self.resolve_commander(victim)
         now_ts = time.time()
@@ -3515,6 +3726,9 @@ class CommanderHistoryManager:
                 rec["kill_removed"] = True
             self.machine.release_return(cid)
         log.info("Interdiction target %s got away", name)
+        # They are still in supercruise nearby: announce them if they are with
+        # you when you go back up.
+        self._watch_escaped_target(name)
 
     def remember_leave_snapshot(self) -> None:
         """Entering supercruise: people in the instance you are leaving stay silent.
@@ -3543,6 +3757,7 @@ class CommanderHistoryManager:
         """Death: the instance you were in is gone. Its people stay in the snapshot, so a
         re-list of them is not announced as new. A jump or load clears the snapshot."""
         location.death_snapshot = True
+        self._cancel_escape_watch()
         self._visit.clear()
         self._forget_quiet_left()
         self._instance_dirty = True
@@ -3622,7 +3837,7 @@ class CommanderHistoryManager:
         """Record presence changes at once, before a state change, so supercruise arrivals are not missed."""
         self._log_presence_changes()
 
-    def drop_supercruise_arrivals(self) -> None:
+    def drop_supercruise_arrivals(self, timestamp=None) -> None:
         """Dropping back out of supercruise: anyone first heard only there is not in this instance.
 
         A successful interdiction is the exception: its target drops into normal
@@ -3632,9 +3847,7 @@ class CommanderHistoryManager:
         # After a failed interdiction nobody comes down with you: the target got
         # away and the drop-out is a new instance. Those people are forgotten
         # quietly instead of being announced as arrivals.
-        failed_ts = location.interdiction_failed_ts
         location.interdiction_failed_ts = None
-        quiet_drop = failed_ts is not None and time.time() - failed_ts <= _FAILED_INTERDICTION_DROP_SECONDS
         if target:
             target_key = name_key(target)
             matched = False
@@ -3659,19 +3872,9 @@ class CommanderHistoryManager:
                 sorted(self._name_for(cid) for cid in dropped),
                 sorted(self._name_for(cid) for cid in kept),
             )
-        if dropped and not quiet_drop:
-            # These commanders came out of supercruise with you. Announce each
-            # once on the drop, before clearing their supercruise-only presence.
-            # Do not re-announce people already beeped in this supercruise visit.
-            already = {str(cid) for cid in self.machine.announced}
-            self._emit_fresh([cid for cid in sorted(dropped) if str(cid) not in already])
-            if self._overlay_listener:
-                infos = [
-                    self.seen_data[cid] for cid in sorted(dropped)
-                    if isinstance(self.seen_data.get(cid), dict)
-                ]
-                if infos:
-                    self._overlay_listener(infos)
+        # Dropped commanders are not in the instance you drop into, so the drop
+        # neither beeps nor shows them. Anyone who really did come down with you
+        # is announced by the next history update once the short grace is over.
         for cid in dropped:
             location.forget(cid)
         now = time.time()
@@ -3681,6 +3884,8 @@ class CommanderHistoryManager:
         # stay on the leave snapshot, which keeps that re-list quiet.
         location.supercruise_dropped.update({cid: now for cid in dropped if cid not in location.leave_snapshot})
         location.supercruise_arrivals = set()
+        # Normal space after the drop is a new instance for name matching.
+        self.close_name_visit()
         # The commander who pulled you out, or who you pulled out, is in this
         # instance. Record them now so a later Met epoch is not a new arrival.
         if target and location.state != 1:
@@ -3699,7 +3904,12 @@ class CommanderHistoryManager:
         self._emit_fresh(self.machine.commit(sc_ids))
         if target and location.state != 1:
             seconds = getattr(location, "interdiction_cooldown", None) or INTERDICTION_SUCCESS_COOLDOWN
-            self.announce_evidence("interdiction", target, cooldown=seconds)
+            if location.interdiction_self:
+                # Another commander pulled you out: that is worth a beep.
+                self.announce_evidence("interdiction", target, cooldown=seconds)
+            elif location.interdiction_win:
+                # You pulled them out and know who it is. They are here, quietly.
+                self._note_own_interdiction_target(target, seconds, _journal_time(timestamp))
             if (location.interdiction_win or location.interdiction_self) and self._cooldown_listener:
                 self._cooldown_listener(target, self.resolve_commander(target), seconds)
             location.interdiction_win = False
@@ -3707,6 +3917,160 @@ class CommanderHistoryManager:
         # The drop-out has been handled. The leave snapshot still silences
         # people you left behind; everyone else is an ordinary update.
         location.instance_reset_pending = False
+
+    def _note_own_interdiction_target(self, name, cooldown, exit_at=None) -> None:
+        """Your own interdiction target dropped out with you. Present, no beep.
+
+        If they get away without a kill, the next supercruise entry in this
+        system watches for them (see _take_escaped_target)."""
+        cid = self.resolve_commander(name)
+        self._escape_watch = {
+            "key": name_key(name), "name": name, "cid": cid,
+            "system": location.system, "until": None,
+        }
+        if cid is None:
+            # No saved id yet. Keep the name announced so the history row that
+            # follows is treated as the same person.
+            self.machine.mark_name_announced(name)
+            if exit_at is not None and not is_unknown_name(name):
+                # Their row is unnamed. Watch which row the game stamps right
+                # after the drop (see _decide_interdiction_name).
+                self._interdiction_name_watch = {
+                    "name": name.strip(), "exit": exit_at,
+                    "decide_at": time.time() + _INTERDICTION_NAME_DECIDE_SECONDS,
+                    "drop_ts": location.last_drop_ts, "cooldown": cooldown,
+                    "window_end": time.time() + _INTERDICTION_NAME_WINDOW_SECONDS,
+                    "stamped": set(),
+                }
+            return
+        self._present_own_interdiction_target(cid, cooldown)
+
+    def _present_own_interdiction_target(self, cid, cooldown) -> None:
+        cid = str(cid)
+        self.machine.note_cooldown(cid, cooldown)
+        self.machine.note_announced(cid)
+        self._mark_present(cid)
+        self._beep_decision(cid, False, "own_interdiction")
+
+    def _leave_interdiction_name_watch(self) -> None:
+        """Leaving the interdiction instance. Stamps inside the window were all
+        made there, so a watch whose window has closed still decides. Leaving
+        inside the window ends it: a later stamp could belong to the next instance."""
+        watch = getattr(self, "_interdiction_name_watch", None)
+        if watch and time.time() < watch["window_end"]:
+            self._interdiction_name_watch = None
+
+    def _note_interdiction_stamps(self, entries, frontier_epoch) -> None:
+        """Remember non-wing rows the game stamped in the first seconds after your interdiction drop."""
+        watch = getattr(self, "_interdiction_name_watch", None)
+        if not watch:
+            return
+        start = watch["exit"]
+        end = start + datetime.timedelta(seconds=_INTERDICTION_NAME_WINDOW_SECONDS)
+        for entry in entries:
+            interactions = entry.get("Interactions") or []
+            if "Met" not in interactions or "WingMember" in interactions:
+                continue
+            try:
+                stamped = frontier_epoch + datetime.timedelta(seconds=entry["Epoch"])
+                cid = str(entry["CommanderID"])
+            except (KeyError, TypeError, ValueError, OverflowError):
+                continue
+            if start < stamped <= end:
+                watch["stamped"].add(cid)
+
+    def _decide_interdiction_name(self) -> None:
+        """Name your unnamed interdiction target once the stamp window has closed.
+
+        Exactly one non-wing row stamped just after the drop is the target.
+        Anything else (none, or several) names nobody."""
+        watch = getattr(self, "_interdiction_name_watch", None)
+        if not watch or time.time() < watch["decide_at"]:
+            return
+        self._interdiction_name_watch = None
+        name = watch["name"]
+        stamped = sorted(watch["stamped"])
+        try:
+            self.recorder.record("interdiction_name", {"name": name, "stamped": stamped})
+        except Exception:
+            pass
+        if len(stamped) != 1:
+            log.info("Interdiction target %s not named: %d rows stamped after the drop", name, len(stamped))
+            return
+        cid = stamped[0]
+        info = self.seen_data.get(cid)
+        if not isinstance(info, dict) or not is_unknown_name(info.get("name")):
+            # The one row stamped is someone already named, so the target's own
+            # row was not among them. Name nobody.
+            return
+        if name_key(name) in self._saved_name_keys() or self.resolve_commander(name) is not None:
+            return
+        info["name"] = name
+        log.info("Named commander %s as %s: the only row stamped right after you interdicted them", cid, name)
+        try:
+            self.recorder.record("named", {"id": cid, "name": name, "how": "interdiction"})
+        except Exception:
+            pass
+        self._unknown_cache = None
+        self._shared_cache = None
+        watch_escape = getattr(self, "_escape_watch", None)
+        if watch_escape and watch_escape.get("key") == name_key(name):
+            watch_escape["cid"] = cid
+        # Still in the interdiction instance: they are here, quietly.
+        if location.state == 0 and location.last_drop_ts == watch["drop_ts"]:
+            self._present_own_interdiction_target(cid, watch["cooldown"])
+        # A name saved here can settle names seen with them (see name_candidates).
+        self._candidates_due = True
+        self.save_seen_commanders()
+        if self._gui_listener:
+            try:
+                self._gui_listener([info])
+            except Exception:
+                log.exception("Failed to show the interdiction target's name")
+
+    def _watch_escaped_target(self, name) -> None:
+        """A failed interdiction: the target is still in supercruise somewhere near."""
+        if not isinstance(name, str) or is_unknown_name(name):
+            return
+        self._escape_watch = {
+            "key": name_key(name), "name": name, "cid": self.resolve_commander(name),
+            "system": location.system, "until": None,
+        }
+
+    def _arm_escape_watch(self) -> None:
+        """Going back into supercruise in the same system opens the window."""
+        watch = getattr(self, "_escape_watch", None)
+        if not watch:
+            return
+        if watch["system"] != location.system:
+            self._escape_watch = None
+            return
+        if watch["until"] is None:
+            watch["until"] = time.time() + _ESCAPE_WATCH_SECONDS
+
+    def _cancel_escape_watch(self, name=None) -> None:
+        watch = getattr(self, "_escape_watch", None)
+        if not watch:
+            return
+        if name is None or (isinstance(name, str) and name_key(name) == watch["key"]):
+            self._escape_watch = None
+
+    def _take_escaped_target(self, cmdr_id, name) -> bool:
+        """True once, when the target you did not kill is listed with you in supercruise."""
+        watch = getattr(self, "_escape_watch", None)
+        if not watch or watch["until"] is None:
+            return False
+        if time.time() > watch["until"]:
+            self._escape_watch = None
+            return False
+        if location.state != 1 or location.system != watch["system"]:
+            return False
+        matched = (watch["cid"] is not None and str(watch["cid"]) == str(cmdr_id)) or (
+            isinstance(name, str) and not is_unknown_name(name) and name_key(name) == watch["key"]
+        )
+        if matched:
+            self._escape_watch = None
+        return matched
 
     def record_kill(self, victim) -> None:
         """Count one PvP kill by victim name. Rows pick up the count when they have that name."""
@@ -3869,6 +4233,10 @@ class CommanderHistoryManager:
         self.flush_seen_commanders(force=True)
         self.flush_instance_seen(force=True)
         try:
+            self.name_candidates.save()
+        except Exception:
+            log.exception("Could not save name_candidates.json")
+        try:
             self.recorder.close()
         except Exception:
             pass
@@ -3876,19 +4244,31 @@ class CommanderHistoryManager:
     def worker_loop(self):
         while not self.worker_stop_event.is_set():
             try:
+                asleep = time.perf_counter()
                 if self.worker_stop_event.wait(HISTORY_POLL_SECONDS):
                     break
-                self._process_departures()
-                self.aggregated_commanders()
-                self.release_stale_pending()
-                self._resolve_unknown_names()
+                started = time.perf_counter()
+                late_ms = (started - asleep - HISTORY_POLL_SECONDS) * 1000.0
+                steps = []
                 self._tick += 1
-                if self._tick % 7 == 0:
-                    self._apply_kill_tally()
-                self._expire_quiet_presence()
-                self.flush_instance_seen()
-                self.flush_seen_commanders()
-                self._log_presence_changes()
+                for step in (
+                    self._process_departures,
+                    self.aggregated_commanders,
+                    self.release_stale_pending,
+                    self._resolve_unknown_names,
+                    self._note_candidates_tick,
+                    self._apply_kill_tally if self._tick % 7 == 0 else None,
+                    self._expire_quiet_presence,
+                    self.flush_instance_seen,
+                    self.flush_seen_commanders,
+                    self._log_presence_changes,
+                ):
+                    if step is None:
+                        continue
+                    began = time.perf_counter()
+                    step()
+                    steps.append((step.__name__, (time.perf_counter() - began) * 1000.0))
+                _slow_log.tick(late_ms, (time.perf_counter() - started) * 1000.0, steps)
             except Exception:
                 log.exception("Exception in CommanderHistoryManager worker loop, continuing")
 
