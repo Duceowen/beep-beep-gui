@@ -243,9 +243,7 @@ class InterdictionCooldown(unittest.TestCase):
         self.assertEqual(len(calls), 1)
         self.assertEqual(calls[0][2], 60.0)
 
-    def test_relist_on_supercruise_entry_is_not_a_follow(self):
-        # 19 Nov: Max Falcon10 was re-listed as you entered supercruise and
-        # beeped as a follower; nothing showed they were in supercruise.
+    def test_commander_following_into_supercruise_stays_silent(self):
         h = fresh_history()
         add_row(h, "4760318", "Max Falcon10")
         location.system, location.state = "Sorbago", 0
@@ -259,6 +257,7 @@ class InterdictionCooldown(unittest.TestCase):
         h.remember_leave_snapshot()
         location.leave_instance()
         h.note_instance_reset()
+        # The supercruise re-list of someone you left behind is not a beep.
         self.assertEqual(h.sent, [["4760318"]])
 
     def test_relist_after_a_real_presence_gap_beeps(self):
@@ -391,7 +390,7 @@ class KillReturnAfterSupercruise(unittest.TestCase):
         self.assertEqual(self.h.sent, [])
         self.assertFalse(present("1"))
 
-    def test_return_while_still_in_supercruise_beeps_once(self):
+    def test_return_while_still_in_supercruise_stays_silent(self):
         feed(self.h, ["1"], datetime.datetime(2026, 11, 15, 4, 21, 50))
         self.assertEqual(self.h.sent, [])
         self.h._gone["1"]["suppress_until"] = time.time() - 1
@@ -400,13 +399,12 @@ class KillReturnAfterSupercruise(unittest.TestCase):
         self.assertNotIn("1", self.h.machine.announced)
         self.assertFalse(self.h._gone.get("1", {}).get("departed"))
         feed(self.h, ["1", "2"], datetime.datetime(2026, 11, 15, 4, 24, 2))
-        self.assertEqual(self.h.sent, [["1"]])
-        self.assertTrue(present("1"))
-        self.assertFalse(present("2"))
+        # The killed commander is left behind in the old instance. The game
+        # re-lists them in supercruise; that is not a return.
+        self.assertEqual(self.h.sent, [])
         self.h.sent.clear()
         feed(self.h, ["1", "2"], datetime.datetime(2026, 11, 15, 4, 25, 0))
         self.assertEqual(self.h.sent, [])
-        self.assertTrue(present("1"))
 
     def test_return_after_supercruise_exit_beeps_once(self):
         self.h._gone["1"].pop("suppress_until", None)
@@ -433,16 +431,28 @@ class KillReturnAfterSupercruise(unittest.TestCase):
         location.leave_instance()
         self.h.remember_leave_snapshot()
         self.h.note_instance_reset()
-        # The entry re-list is not a beep for the friend you left either
-        # (7 Dec: re-listed on entry, not in supercruise); the killed
-        # commander stays quiet.
+        # Both were in the instance you left, so the supercruise re-list is not
+        # a beep - the killed commander stays quiet too.
         self.assertEqual(self.h.sent, [])
         self.assertNotIn("1", self.h.machine.announced)
         self.h._gone["1"]["suppress_until"] = time.time() - 1
         feed(self.h, ["1", "2"], datetime.datetime(2026, 11, 15, 4, 24, 2))
-        self.assertEqual(self.h.sent, [["1"]])
+        # Still in supercruise: a re-list of the killed commander is not a return.
+        self.assertEqual(self.h.sent, [])
         self.h.sent.clear()
         feed(self.h, ["1"], datetime.datetime(2026, 11, 15, 4, 25, 0))
+        self.assertEqual(self.h.sent, [])
+
+    def test_kill_then_supercruise_timeout_stays_silent(self):
+        # Bilowik, 17 Dec: kill, suppress 30 s, StartJump, history row staged,
+        # 5 s pending timeout commits it. The old code beeped new_arrival.
+        self.h._gone["1"]["suppress_until"] = time.time() - 1
+        location.set(1, "Sol", "StartJump")
+        location.jump()
+        self.h.note_transition_pending("Supercruise")
+        feed(self.h, ["1"], datetime.datetime(2026, 11, 15, 4, 21, 50))
+        self.h.machine.pending_since = time.monotonic() - 10
+        self.h.release_stale_pending()
         self.assertEqual(self.h.sent, [])
 
     def test_return_in_normal_space_still_beeps_once(self):
@@ -467,7 +477,7 @@ class KillReturnAfterSupercruise(unittest.TestCase):
         feed(self.h, ["2"], datetime.datetime(2026, 11, 15, 4, 26, 0))
         self.assertEqual(self.h.sent, [])
 
-    def test_kill_after_interdiction_drop_then_supercruise_return_beeps(self):
+    def test_kill_after_interdiction_drop_then_supercruise_stays_silent(self):
         # The fight in the log: interdiction, drop, kill, later supercruise, return.
         h = fresh_history()
         add_row(h, "1", "BowserJR")
@@ -485,11 +495,28 @@ class KillReturnAfterSupercruise(unittest.TestCase):
             location.last_drop_ts -= 120
         enter_supercruise(h)
         feed(h, ["1", "2"], datetime.datetime(2026, 11, 15, 4, 24, 2))
-        self.assertEqual(h.sent, [["1"]])
-        self.assertTrue(present("1"))
+        # In supercruise the game re-lists the killed commander; that is not a return.
+        self.assertEqual(h.sent, [])
         h.sent.clear()
         feed(h, ["1"], datetime.datetime(2026, 11, 15, 4, 25, 0))
         self.assertEqual(h.sent, [])
+
+    def test_relist_of_left_behind_target_is_not_an_escape(self):
+        # The target was in the instance you left. The supercruise re-list of
+        # that instance is not evidence that they are in supercruise with you.
+        h = fresh_history()
+        add_row(h, "5", "Runner")
+        location.system, location.state = "Sol", 0
+        feed(h, ["5"], datetime.datetime(2026, 11, 15, 4, 19, 29))
+        h.sent.clear()
+        h._watch_escaped_target("Runner")
+        enter_supercruise(h)
+        feed(h, ["5"], datetime.datetime(2026, 11, 15, 4, 24, 2))
+        self.assertEqual(h.sent, [])
+        # Once the leave-snapshot window is over, a persistent listing counts.
+        location.leave_snapshot_at -= 30
+        feed(h, ["5"], datetime.datetime(2026, 11, 15, 4, 25, 0))
+        self.assertEqual(h.sent, [["5"]])
 
     def test_escape_return_after_supercruise_beeps_once(self):
         h = fresh_history()
@@ -878,7 +905,7 @@ class DeathKeepsOldPeopleSilent(unittest.TestCase):
         self.assertEqual(h.sent, [["2"]])
 
     def test_jump_after_death_clears_the_snapshot(self):
-        fresh_history()
+        h = fresh_history()
         location.leave_snapshot = {"1"}
         location.death_snapshot = True
         location.system = "Sol"
@@ -898,7 +925,7 @@ class ClearSnapshotTogether(unittest.TestCase):
         self.assertEqual(location.leave_snapshot, set())
 
     def test_jump_clears_snapshot_and_arrivals_together(self):
-        fresh_history()
+        h = fresh_history()
         location.supercruise_arrivals.add("77")
         location.leave_snapshot = {"77"}
         location.system = "Sol"
@@ -929,11 +956,10 @@ class DroppedArrivalsStayOut(unittest.TestCase):
         self.assertFalse(present("701"))
         feed(h, ["701"], datetime.datetime(2026, 11, 3, 4, 28, 6))
         self.assertFalse(present("701"))
-        # No beep on the drop (they were not in the new instance), and the
-        # immediate re-list stays quiet.
+        # Neither the drop nor the immediate re-list beeps.
         self.assertEqual(h.sent, [])
 
-    def test_supercruise_contacts_get_no_beep_or_overlay_on_drop(self):
+    def test_supercruise_contacts_stay_silent_on_drop(self):
         h = fresh_history()
         for cid, name in (("701", "One"), ("702", "Two")):
             add_row(h, cid, name)
@@ -949,8 +975,8 @@ class DroppedArrivalsStayOut(unittest.TestCase):
         h.subscribe_overlay(lambda entries: overlays.extend(str(e.get("commander_id")) for e in entries))
         location.set(0, "Shinrarta Dezhra", "SupercruiseExit")
         h.drop_supercruise_arrivals()
-        self.assertEqual(h.sent, [])
-        self.assertEqual(overlays, [])
+        self.assertEqual(sorted(cid for group in h.sent for cid in group), [])
+        self.assertEqual(sorted(overlays), [])
 
     def test_update_after_grace_period_shows_and_announces(self):
         h = fresh_history()
