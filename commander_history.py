@@ -1264,6 +1264,22 @@ class CommanderHistoryManager:
         sighting is announced once.
         """
         rec = self._gone.get(cmdr_id, {})
+        removed_at = rec.get("removed_at")
+        if (
+            location.state == 1
+            and removed_at is not None
+            and time.time() - removed_at < _KILL_RELIST_GUARD_SECONDS
+        ):
+            # Supercruise re-lists the people you left behind, including
+            # someone you just killed. This is not a return; a real return is
+            # decided after the drop back into normal space.
+            log.info(
+                "Not announcing %s (id %s): killed %.0f s ago, re-listed in supercruise",
+                self._name_for(cmdr_id),
+                cmdr_id,
+                time.time() - removed_at,
+            )
+            return self._beep_decision(cmdr_id, False, "kill_relist_supercruise")
         left = rec.get("left_at")
         if left is not None and now - left < _REANNOUNCE_SECONDS and not rec.get("departed"):
             log.info("Not announcing %s (id %s): left %.0f s ago, inside the re-add window", self._name_for(cmdr_id), cmdr_id, now - left)
@@ -1561,12 +1577,32 @@ class CommanderHistoryManager:
                 self.machine.release_return(cid)
 
     def _unstage_suppressed(self) -> None:
-        """A history row still inside the post-kill window is not an arrival."""
+        """A history row still inside the post-kill window is not an arrival.
+
+        Entering supercruise makes the game re-list the people you left
+        behind, including a commander you just killed. The short suppress
+        window can expire before the transition commits, so while in
+        supercruise also hold anyone with a recent kill/escape record for the
+        long re-list guard.
+        """
         now = time.time()
+        in_supercruise = location.state == 1
         kept = []
         for cid in self.machine.staged:
-            until = self._gone.get(str(cid), {}).get("suppress_until")
+            rec = self._gone.get(str(cid))
+            if not isinstance(rec, dict):
+                rec = {}
+            until = rec.get("suppress_until")
             if until is not None and now < until:
+                continue
+            removed_at = rec.get("removed_at")
+            if in_supercruise and removed_at is not None and now - removed_at < _KILL_RELIST_GUARD_SECONDS:
+                log.info(
+                    "Not staging %s (id %s): killed %.0f s ago during supercruise",
+                    self._name_for(cid),
+                    cid,
+                    now - removed_at,
+                )
                 continue
             kept.append(cid)
         self.machine.staged = kept
@@ -4064,6 +4100,16 @@ class CommanderHistoryManager:
             self._escape_watch = None
             return False
         if location.state != 1 or location.system != watch["system"]:
+            return False
+        if (
+            str(cmdr_id) in location.leave_snapshot
+            and time.time() - location.leave_snapshot_at < _LEAVE_SNAPSHOT_EXPIRY_SECONDS
+        ):
+            # Entering supercruise re-lists the people you left behind. A row
+            # for one of them is not evidence that the target is in
+            # supercruise with you.
+            log.info("Not treating %s (id %s) as escaped: they were in the instance you left",
+                     self._name_for(cmdr_id), cmdr_id)
             return False
         matched = (watch["cid"] is not None and str(watch["cid"]) == str(cmdr_id)) or (
             isinstance(name, str) and not is_unknown_name(name) and name_key(name) == watch["key"]
