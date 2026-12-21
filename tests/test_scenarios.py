@@ -562,6 +562,9 @@ class DropOutOrder(unittest.TestCase):
         location.leave_instance()
         h.remember_leave_snapshot()
         h.note_instance_reset()
+        # First heard during the jump: a supercruise arrival, not someone left behind.
+        self.assertNotIn("3", location.leave_snapshot)
+        self.assertIn("3", location.supercruise_arrivals)
         location.set(0, "Sol", "SupercruiseExit")
         h.drop_supercruise_arrivals()
         self.assertFalse(present("3"))

@@ -1952,6 +1952,7 @@ class CommanderHistoryManager:
     def _mark_present(self, cmdr_id) -> None:
         cid = str(cmdr_id)
         inst = location.instance.get(cid)
+        already_here = isinstance(inst, dict) and bool(inst.get("here"))
         if not isinstance(inst, dict):
             location.add_instance(cid, state=location.state, system=location.system)
             inst = location.instance[cid]
@@ -1959,6 +1960,7 @@ class CommanderHistoryManager:
         inst["shown_now"] = True
         inst["state"] = location.state
         inst["system"] = location.system
+        self._note_supercruise_join(inst, already_here)
         self._touch(cid)
 
     def _emit_arrival(self, cmdr_id, reason: str) -> None:
@@ -3312,8 +3314,16 @@ class CommanderHistoryManager:
         someone already here copies that state onto the row, so the state field
         cannot tell a new supercruise contact from someone who stayed behind.
         """
-        if location.state == 1 and not already_here and isinstance(inst, dict):
-            inst["arrived_in_supercruise"] = True
+        if not isinstance(inst, dict):
+            return
+        if location.state == 1:
+            if not already_here:
+                inst["arrived_in_supercruise"] = True
+        else:
+            # Dropping into normal space ends the supercruise visit. A commander
+            # who came down with you is now someone you can leave behind, not a
+            # late supercruise arrival.
+            inst.pop("arrived_in_supercruise", None)
 
     def _establish_presence(self, cmdr_id) -> None:
         """Record that this commander is in the current instance, without a beep.
@@ -3920,6 +3930,11 @@ class CommanderHistoryManager:
         # stay on the leave snapshot, which keeps that re-list quiet.
         location.supercruise_dropped.update({cid: now for cid in dropped if cid not in location.leave_snapshot})
         location.supercruise_arrivals = set()
+        # Anyone still here came down with you. They are normal-space members
+        # now, so a later supercruise entry must snapshot them as left behind.
+        for inst in location.instance.values():
+            if isinstance(inst, dict):
+                inst.pop("arrived_in_supercruise", None)
         # Normal space after the drop is a new instance for name matching.
         self.close_name_visit()
         # The commander who pulled you out, or who you pulled out, is in this
