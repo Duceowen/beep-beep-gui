@@ -58,21 +58,44 @@ class OwnInterdictionTarget(unittest.TestCase):
         self.interdict(mine=False)
         self.assertIn("4", self.beeped())
 
-    def test_target_that_got_away_beeps_once_on_reentry(self):
+    def test_left_behind_target_relist_is_silent_then_persistent_listing_beeps(self):
+        # The target dropped with you and was still in the instance you left.
+        # The supercruise re-list of that instance is not evidence they are
+        # in supercruise with you. A listing that lasts past the snapshot
+        # window is.
         self.interdict(mine=True)
         self.back_to_supercruise()
         feed(self.h, ["4"], T1)
+        self.assertEqual(self.beeped(), [])
+        self.assertIn("4", location.leave_snapshot)
+        location.leave_snapshot_at -= 30
+        feed(self.h, ["4"], T1 + datetime.timedelta(seconds=25))
         self.assertEqual(self.beeped(), ["4"])
         # A later refresh in the same supercruise is quiet.
         self.h.sent.clear()
-        feed(self.h, ["4"], T1 + datetime.timedelta(seconds=20))
+        feed(self.h, ["4"], T1 + datetime.timedelta(seconds=40))
         self.assertEqual(self.h.sent, [])
+
+    def test_target_who_left_the_instance_beeps_on_reentry(self):
+        # They jumped away before you went back up, so they are not someone
+        # you left behind. A supercruise listing is the escape return.
+        self.interdict(mine=True)
+        location.forget("4")
+        self.back_to_supercruise()
+        feed(self.h, ["4"], T1)
+        self.assertEqual(self.beeped(), ["4"])
 
     def test_only_the_target_is_forced_through(self):
         self.interdict(mine=True)
         self.back_to_supercruise()
         feed(self.h, ["4", "5"], T1)
-        self.assertIn("4", self.beeped())
+        # 5 was only heard in the previous supercruise, so they beep.
+        # 4 was left behind in normal space, so the immediate re-list does not.
+        self.assertEqual(self.beeped(), ["5"])
+        location.leave_snapshot_at -= 30
+        self.h.sent.clear()
+        feed(self.h, ["4"], T1 + datetime.timedelta(seconds=25))
+        self.assertEqual(self.beeped(), ["4"])
 
     def test_kill_cancels_the_watch(self):
         self.interdict(mine=True)

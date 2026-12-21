@@ -306,6 +306,64 @@ class InterdictionThenSupercruiseEntry(unittest.TestCase):
         self.assertIn("4", location.leave_snapshot)
 
 
+class InterdictionTargetJumpedAway(unittest.TestCase):
+    """Real: 21 Dec 2026, Arque. KINSUKE TENKO (id 10551295) was heard in
+    supercruise at 04:37:03Z, interdicted at 04:37:54Z, and dropped with the
+    player at Arque 4 at 04:37:56Z. They jumped to supercruise at 04:38:27Z
+    and left that island at 04:38:37Z. The player entered supercruise at
+    04:38:40Z. CommanderHistory re-listed KINSUKE at 04:38:42Z and 1.1.42
+    beeped escaped_interdiction, though they were not in supercruise with
+    the player. No later history update arrived; presence went quiet at
+    04:39:42Z.
+    """
+
+    def setUp(self):
+        self.h = fresh_history(session=datetime.datetime(2026, 12, 21, 4, 23, 30))
+        add_row(self.h, "10551295", "unknown")
+        location.system, location.state = "Arque", 0
+        location.set(1, "Arque", "StartJump")
+        location.jump()
+        self.h.note_transition_pending("Supercruise")
+        location.set(1, "Arque", "SupercruiseEntry")
+        location.leave_instance()
+        self.h.remember_leave_snapshot()
+        self.h.note_instance_reset()
+        feed(self.h, ["10551295"], datetime.datetime(2026, 12, 21, 4, 37, 3))
+        self.h.seen_data["10551295"]["name"] = "KINSUKE TENKO"
+        location.interdiction("KINSUKE TENKO")
+        location.interdiction_win = True
+        location.interdiction_cooldown = 60.0
+        location.set(0, "Arque", "SupercruiseExit")
+        self.h.drop_supercruise_arrivals("2026-12-21T04:37:56Z")
+        feed(self.h, ["10551295"], datetime.datetime(2026, 12, 21, 4, 38, 0))
+        feed(self.h, ["10551295"], datetime.datetime(2026, 12, 21, 4, 38, 32))
+        self.h.sent.clear()
+
+    def _enter_supercruise(self):
+        location.set(1, "Arque", "StartJump")
+        location.jump()
+        self.h.note_transition_pending("Supercruise")
+        location.set(1, "Arque", "SupercruiseEntry")
+        location.leave_instance()
+        self.h.remember_leave_snapshot()
+        self.h.note_instance_reset()
+
+    def test_relist_after_they_jumped_away_is_not_an_escape(self):
+        self._enter_supercruise()
+        self.assertIn("10551295", location.leave_snapshot)
+        self.assertNotIn("10551295", location.supercruise_arrivals)
+        feed(self.h, ["10551295"], datetime.datetime(2026, 12, 21, 4, 38, 42))
+        self.assertEqual(self.h.sent, [])
+
+    def test_persistent_listing_after_the_snapshot_window_still_beeps(self):
+        self._enter_supercruise()
+        feed(self.h, ["10551295"], datetime.datetime(2026, 12, 21, 4, 38, 42))
+        self.assertEqual(self.h.sent, [])
+        location.leave_snapshot_at -= 30
+        feed(self.h, ["10551295"], datetime.datetime(2026, 12, 21, 4, 39, 12))
+        self.assertEqual(self.h.sent, [["10551295"]])
+
+
 class WitchspaceHold(unittest.TestCase):
     """Real: 25 Nov 2026, StartJump Hyperspace to Algorab at 19:55:25Z, then
     Severus Serventus was announced at 19:55:38Z still in witchspace, 6 s
