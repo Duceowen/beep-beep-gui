@@ -689,6 +689,68 @@ def read_session_state(journal_dir: str | None = None) -> tuple[bool | None, dat
     return in_wing, session_start
 
 
+def read_current_wing_roster(journal_dir: str | None = None) -> list[str]:
+    """Wingmate names from the newest journal since the last wing-ending event.
+
+    EDMC does not replay WingJoin/WingAdd, so a plugin started mid-wing would
+    otherwise keep an empty mute roster. A later WingAdd would then look like a
+    complete roster and unmute the mates who were already in the wing.
+    """
+    journal_dir = journal_dir if journal_dir is not None else edmc_journal_dir()
+    if not journal_dir or not os.path.isdir(journal_dir):
+        return []
+    try:
+        names = [name for name in os.listdir(journal_dir) if _JOURNAL_FILE.match(name)]
+    except OSError:
+        return []
+    if not names:
+        return []
+    path = os.path.join(journal_dir, max(names))
+    try:
+        with open(path, "rb") as handle:
+            handle.seek(0, os.SEEK_END)
+            size = handle.tell()
+            handle.seek(max(0, size - _JOURNAL_TAIL_BYTES))
+            tail = handle.read()
+    except OSError:
+        return []
+
+    roster: list[str] = []
+    seen: set[str] = set()
+
+    def _add(name) -> None:
+        if not isinstance(name, str) or not name.strip():
+            return
+        key = name_key(name)
+        if key in seen:
+            return
+        seen.add(key)
+        roster.append(name)
+
+    for raw in tail.splitlines():
+        if b'"event"' not in raw:
+            continue
+        try:
+            entry = json.loads(raw)
+            event = entry.get("event")
+        except (ValueError, AttributeError):
+            continue
+        if event in _WING_OFF_EVENTS:
+            roster = []
+            seen = set()
+        elif event == "WingJoin":
+            roster = []
+            seen = set()
+            others = entry.get("Others")
+            if isinstance(others, list):
+                for other in others:
+                    _add(other)
+            _add(entry.get("Name"))
+        elif event == "WingAdd":
+            _add(entry.get("Name"))
+    return roster
+
+
 _SYSTEM_EVENTS = frozenset(("Location", "FSDJump", "SupercruiseEntry", "SupercruiseExit", "CarrierJump", "LoadGame", "StartUp", "Docked"))
 
 
@@ -3129,9 +3191,12 @@ class CommanderHistoryManager:
                 changed_entries.append(info)
                 continue
 
-            if (is_wing and wing_recent) or self._wing_join_name_silent(info.get("name")):
-                # WingMember + recent wing change, or a named WingJoin/WingAdd/WingInvite mate.
+            if (
+                wing_recent and self._is_current_wingmate(info.get("name"), interactions)
+            ) or self._wing_join_name_silent(info.get("name")):
+                # Current wingmate + recent wing change, or a named WingJoin/WingAdd/WingInvite mate.
                 # Name-based silence covers mates listed without WingMember (EddiesMinion class).
+                # A leftover WingMember flag from an earlier wing is not a current mate.
                 reason = "wing_join" if self._wing_join_name_silent(info.get("name")) else "wing_join_batch"
                 self._beep_decision(cmdr_id, False, reason)
                 beep_this_commander = False
@@ -3224,7 +3289,7 @@ class CommanderHistoryManager:
             if not location.wing:
                 allow_beep = True
             else:
-                if is_wing or location.in_wing_roster(info.get("name")):
+                if self._is_current_wingmate(info.get("name"), interactions):
                     allow_beep = self.wing_notify
                 else:
                     allow_beep = True
@@ -3636,15 +3701,39 @@ class CommanderHistoryManager:
                 log.exception("Failed to show an updated commander spelling")
         return applied
 
+    def _is_current_wingmate(self, name, interactions) -> bool:
+        """True when this commander is in the wing you are in now.
+
+        The journal roster is the source of truth once it has names. CommanderHistory
+        can keep WingMember on a row after that wing ended, so a known commander who
+        is not on a populated roster is not muted for that leftover flag. Unnamed
+        rows, and a wing whose roster was never filled (plugin started mid-wing),
+        still use WingMember.
+        """
+        if location.in_wing_roster(name):
+            return True
+        flags = interactions or ()
+        if "WingMember" not in flags:
+            return False
+        if (
+            location.wing_roster
+            and isinstance(name, str)
+            and not is_unknown_name(name)
+        ):
+            return False
+        return True
+
     def _wing_muted(self, cmdr_id) -> bool:
         """True for a wing member while you are in a wing and wing alerts are off."""
         if not location.wing or self.wing_notify:
             return False
-        if "WingMember" in self.last_interactions.get(str(cmdr_id), set()):
-            return True
+        cid = str(cmdr_id)
         # Scan/target/local evidence can name a wingmate whose CommanderHistory row
         # has no WingMember flag yet. The journal wing roster still knows them.
-        return location.in_wing_roster(self._name_for(cmdr_id))
+        return self._is_current_wingmate(
+            self._name_for(cid),
+            self.last_interactions.get(cid, set()),
+        )
 
     def _process_departures(self):
         departed = location.departed

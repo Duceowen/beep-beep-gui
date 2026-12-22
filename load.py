@@ -1,6 +1,7 @@
 from commander_history import (
     history_inst,
     read_session_state,
+    read_current_wing_roster,
     read_current_system,
     read_in_supercruise,
     location,
@@ -124,6 +125,8 @@ def plugin_start3(plugin_dir):
     # journal. Otherwise a plugin started mid-wing treats wing members as normal.
     wing, session_start = read_session_state()
     location.set_wing(bool(wing))
+    if wing:
+        location.add_wing_roster(read_current_wing_roster())
     history_inst.set_session_start(session_start)
     history_inst.restore_instance_seen(read_current_system(), read_in_supercruise())
     log.info("Startup from journal: wing=%s session_start=%s", wing, session_start)
@@ -246,6 +249,9 @@ def _journal_entry(cmdrname: str, system: str, entry: dict, state: dict) -> None
         history_inst.trigger()
         
     elif event in ("WingJoin", "WingAdd"):
+        if event == "WingJoin":
+            # A new wing starts empty even if WingLeave was missed.
+            location.wing_roster.clear()
         location.set_wing(True)
         location.wing_changed()
         names = []
