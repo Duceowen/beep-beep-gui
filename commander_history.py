@@ -2970,8 +2970,13 @@ class CommanderHistoryManager:
                     continue
         
                 cmdr_id = str(entry["CommanderID"])
-                
-                
+                # Remember the flags already on the row at startup. A leftover
+                # Killed from an earlier session must not look newly added later.
+                if isinstance(interactions, (list, tuple, set)):
+                    self.last_interactions[cmdr_id] = {
+                        flag for flag in interactions if isinstance(flag, str)
+                    }
+
                 ts = frontier_epoch + datetime.timedelta(seconds=entry["Epoch"])
     
                 existing, skip = self._row_for_sighting(cmdr_id, ts)
@@ -3064,9 +3069,17 @@ class CommanderHistoryManager:
             )
             self._touch(cmdr_id)
             current_flags = set(interactions)
-            previous_flags = self.last_interactions.get(cmdr_id, set())
-            
-            killed_now = "Killed" in current_flags and "Killed" not in previous_flags
+            prior_flags = self.last_interactions.get(cmdr_id)
+            previous_flags = prior_flags if prior_flags is not None else set()
+            # CommanderHistory keeps Killed on the row for days after a kill.
+            # A first sighting this session that already carries Killed is that
+            # leftover, not a kill that just happened. Only a flag that appears
+            # after we have already recorded this commander's interactions is new.
+            killed_now = (
+                prior_flags is not None
+                and "Killed" in current_flags
+                and "Killed" not in prior_flags
+            )
 
     
             is_wing = "WingMember" in interactions
