@@ -16,10 +16,14 @@ class BeepBeepConfig:
             try:
                 with open(path, "r", encoding="utf-8") as f:
                     data = json.load(f)
+                # Two options became one. The notice needed both, so having
+                # either of them off means it stays off.
+                if data.pop("cooldown_overlay", True) is False:
+                    data["cooldown_timer"] = False
                 with self.lock:
                     self.config.update(data)
                     
-            except (OSError, json.JSONDecodeError):
+            except (OSError, json.JSONDecodeError, AttributeError):
                 pass
 
     def save_config(self):

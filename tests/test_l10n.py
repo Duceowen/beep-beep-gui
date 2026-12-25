@@ -43,7 +43,7 @@ def _module(name):
 def catalog_keys():
     """English strings the UI asks EDMC to translate."""
     keys = set()
-    for filename in ("gui.py", "commander_history.py", "overlay_announcer.py", "load.py", "i18n.py"):
+    for filename in ("gui.py", "commander_history.py", "overlay_announcer.py", "load.py", "i18n.py", "naming_window.py"):
         tree = _module(filename)
         for node in ast.walk(tree):
             if not isinstance(node, ast.Call):

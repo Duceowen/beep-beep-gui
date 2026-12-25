@@ -10,9 +10,11 @@ from commander_history import (
 from beep_beep import beep_inst
 from overlay_announcer import (
     announce_connected,
+    announce_named,
     clear_connected,
     start_cooldown as start_overlay_cooldown,
     stop_cooldown as stop_overlay_cooldown,
+    finish_cooldown as finish_overlay_cooldown,
     announce_pvp_kill,
     clear_pvp_kills,
     ensure_pvp_group,
@@ -76,22 +78,19 @@ def dashboard_entry(cmdr, is_beta, entry):
         start_overlay_cooldown()
         log.info("FSD cooldown flag set")
     elif edge == "end" and cooldown_timer.is_active():
+        waited = cooldown_timer.elapsed()
         cooldown_timer.stop()
-        stop_overlay_cooldown()
-        log.info("FSD cooldown flag cleared")
-
-
-def on_cooldown_left(cmdr_id):
-    # A late submit: the target jumps away before the assumed 60 s is over.
-    if not cooldown_timer.is_full_window():
-        return
-    if cooldown_timer.stop_if_target(None, cmdr_id):
-        stop_overlay_cooldown()
-        log.info("Cooldown cleared: target %s jumped away", cmdr_id)
+        if cooldown_timer.in_ship(flags):
+            finish_overlay_cooldown()
+            log.info("FSD ready %.1f s after the cooldown notice started", waited)
+        else:
+            stop_overlay_cooldown()
+            log.info("FSD cooldown notice cleared: not in the ship")
 
 
 def on_whois_result(kind, data):
-    if not isinstance(data, dict):
+    # A failed lookup has no stats. Showing it would read as a real 0 K / 0 D.
+    if kind not in ("ok", "unknown") or not isinstance(data, dict):
         return
     announce_pvp_whois(
         kind,
@@ -136,8 +135,8 @@ def plugin_start3(plugin_dir):
     history_inst.subscribe_sound(beep_inst.handle_event)       
     history_inst.subscribe_gui(gui_inst.add_or_update_commander)
     history_inst.subscribe_overlay(announce_connected)
+    history_inst.subscribe_named(announce_named)
     history_inst.subscribe_cooldown(on_cooldown_start)
-    history_inst.subscribe_cooldown_left(on_cooldown_left)
     history_inst.aggregated_commanders_load()
     history_inst.start_kill_backfill()
     history_inst.start_worker()
@@ -334,8 +333,6 @@ def _journal_entry(cmdrname: str, system: str, entry: dict, state: dict) -> None
         location.pvp_kill(victim)
         history_inst.record_kill(victim)
         history_inst.note_kill(victim)
-        if cooldown_timer.stop_if_target(victim):
-            stop_overlay_cooldown()
         announce_pvp_kill(
             "kill",
             entry.get("Victim_Localised") or victim,
@@ -355,6 +352,7 @@ def plugin_prefs(parent, cmdr, is_beta):
 def prefs_changed(cmdr, is_beta):
     # EDMC calls this after the commander applies Settings, including language.
     gui_inst.refresh_language()
+    gui_inst.note_prefs_changed()
 
 
 def plugin_stop():

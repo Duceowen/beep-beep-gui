@@ -158,9 +158,8 @@
 "CMDR {NAME} not known to Bot" = "CMDR {NAME} not known to Bot";
 "CMDR {NAME} @ {KILLS} K / {DEATHS} D{COMBAT}" = "CMDR {NAME} @ {KILLS} K / {DEATHS} D{COMBAT}";
 " <COMBAT LOGGER>" = " <COMBAT LOGGER>";
-"Show interdiction cooldown timer" = "Show interdiction cooldown timer";
-"Show cooldown in Modern Overlay" = "Show cooldown in Modern Overlay";
-"Starts when the interdiction target drops into normal space. Killing them clears it." = "Starts when the interdiction target drops into normal space. Killing them clears it.";
+"Show interdiction cooldown in Modern Overlay" = "Show interdiction cooldown in Modern Overlay";
+"Shows FSD cooldown after an interdiction, then FSD ready when your drive is back." = "Shows FSD cooldown after an interdiction, then FSD ready when your drive is back.";
 
 /* Hide help */
 "Hide help" = "Masquer l'aide";
@@ -510,3 +509,48 @@
 
 /* Could be: */
 "Could be:" = "Peut-être :";
+
+/* That was {NAME} */
+"That was {NAME}" = "C'était {NAME}";
+
+/* GANKER */
+"GANKER" = "GANKER";
+
+/* FOE */
+"FOE" = "ENNEMI";
+
+/* FRIEND */
+"FRIEND" = "AMI";
+
+/* seen {COUNT}x */
+"seen {COUNT}x" = "vu {COUNT}x";
+
+/* killed {COUNT}x */
+"killed {COUNT}x" = "tué {COUNT}x";
+
+/* Name commanders */
+"Name commanders" = "Nommer les commandants";
+
+/* Here now */
+"Here now" = "Ici maintenant";
+
+/* Met just now */
+"Met just now" = "Rencontré à l'instant";
+
+/* Met {COUNT} min ago */
+"Met {COUNT} min ago" = "Rencontré il y a {COUNT} min";
+
+/* Met over an hour ago */
+"Met over an hour ago" = "Rencontré il y a plus d'une heure";
+
+/* Two rows have the same name. */
+"Two rows have the same name." = "Deux lignes ont le même nom.";
+
+/* This is {NAME} */
+"This is {NAME}" = "C'est {NAME}";
+
+/* Name everyone here... */
+"Name everyone here..." = "Nommer tous les présents...";
+
+/* FSD ready */
+"FSD ready" = "FSD prêt";

@@ -50,7 +50,6 @@ class OverlayCountdown(unittest.TestCase):
         cfg.values = {
             "overlay_announce": True,
             "cooldown_timer": True,
-            "cooldown_overlay": True,
         }
         self.config_patcher = mock.patch.object(oa, "config", cfg)
         self.config_patcher.start()
@@ -97,11 +96,6 @@ class OverlayCountdown(unittest.TestCase):
 
     def test_master_toggle_off_sends_nothing(self):
         oa.config.values["cooldown_timer"] = False
-        oa.start_cooldown()
-        self.assertEqual(self.sent, [])
-
-    def test_overlay_toggle_off_sends_nothing(self):
-        oa.config.values["cooldown_overlay"] = False
         oa.start_cooldown()
         self.assertEqual(self.sent, [])
 

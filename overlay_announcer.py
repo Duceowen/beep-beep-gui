@@ -10,6 +10,15 @@ from i18n import tl
 import cooldown_timer as cooldown_state
 
 ALERT_COLOR = "#13ec39"
+# Arrival colors by tag (the sound chosen for a commander); "" is anyone else.
+# Lines share one overlay message, which has one color, so a group takes the
+# first color here that applies: foes, then strangers, then people you like.
+TAG_COLORS = {
+    "foe": "#ff3b3b",
+    "": "#ff8c00",
+    "ganker": "#4da6ff",
+    "friend": "#13ec39",
+}
 ALERT_TTL = 3
 ALERT_SIZE = "huge"
 ALERT_X = 640
@@ -25,6 +34,8 @@ COOLDOWN_ID = f"{COOLDOWN_ID_PREFIX}timer"
 COOLDOWN_GROUP_NAME = "BeepBeep Cooldown"
 COOLDOWN_TICK_SECONDS = 1.0
 COOLDOWN_TTL = 2
+COOLDOWN_COLOR = "#ff8c00"
+READY_TTL = 5
 
 # PvP kill/death banners get their own group so the CMDR can place them
 # independently of arrivals and the cooldown banner.
@@ -226,11 +237,49 @@ def _ensure_whois_group() -> None:
         log.info("Could not register BeepBeep WhoIs overlay group yet: %s", exc)
 
 
-def _format_line(entry) -> str:
+def _tag(entry) -> str:
+    """The friend, foe or ganker sound chosen for this commander, or an empty string."""
+    sound = os.path.splitext(str(entry.get("sound") or "").strip().lower())[0]
+    return sound if sound in TAG_COLORS else ""
+
+
+def _count(entry, key) -> int:
+    try:
+        return int(entry.get(key) or 0)
+    except (TypeError, ValueError):
+        return 0
+
+
+def _format_line(entry, named_later: bool = False) -> str:
+    """One arrival line, or the follow-up once an unnamed arrival has a name."""
     raw_name = str(entry.get("name") or "").strip()
+    tag = _tag(entry)
     if not raw_name or raw_name.lower() == "unknown":
-        return tl("A commander has jumped in")
-    return tl("Commander {NAME} has jumped in").format(NAME=raw_name)
+        line = tl("A commander has jumped in")
+    elif named_later:
+        line = tl("That was {NAME}").format(NAME=raw_name)
+    elif tag:
+        # The label already says this is an arrival; keep the line short.
+        line = raw_name
+    else:
+        line = tl("Commander {NAME} has jumped in").format(NAME=raw_name)
+    if tag:
+        line = f"{tl(tag.upper())}: {line}"
+    facts = []
+    seen = _count(entry, "seen_count")
+    if seen > 1:
+        facts.append(tl("seen {COUNT}x").format(COUNT=seen))
+    kills = _count(entry, "kills")
+    if kills > 0:
+        facts.append(tl("killed {COUNT}x").format(COUNT=kills))
+    return f"{line} - {', '.join(facts)}" if facts else line
+
+
+def _batch_color(tags) -> str:
+    for tag, color in TAG_COLORS.items():
+        if tag in tags:
+            return color
+    return TAG_COLORS[""]
 
 
 def _message_id(entry) -> str:
@@ -244,14 +293,14 @@ def _message_id(entry) -> str:
     return f"{ID_PREFIX}unknown"
 
 
-def _send_message(item_id: str, text: str) -> None:
+def _send_message(item_id: str, text: str, color: str = ALERT_COLOR) -> None:
     payload = {
         "event": "LegacyOverlay",
         "type": "message",
         "id": item_id,
         "plugin": PLUGIN_NAME,
         "text": text,
-        "color": ALERT_COLOR,
+        "color": color,
         "size": ALERT_SIZE,
         "x": ALERT_X,
         "y": ALERT_Y,
@@ -285,7 +334,7 @@ def _send_clear() -> None:
         log.exception("Failed to clear overlay connection announcement")
 
 
-def _send_cooldown(text: str, ttl: int) -> None:
+def _send_cooldown(text: str, ttl: int, color: str = COOLDOWN_COLOR) -> None:
     if _send is None:
         return
     try:
@@ -295,7 +344,7 @@ def _send_cooldown(text: str, ttl: int) -> None:
             "id": COOLDOWN_ID,
             "plugin": PLUGIN_NAME,
             "text": text,
-            "color": ALERT_COLOR,
+            "color": color,
             "size": ALERT_SIZE,
             "x": ALERT_X,
             "y": ALERT_Y,
@@ -347,7 +396,12 @@ def clear_connected() -> None:
         _send_clear()
 
 
-def announce_connected(entries) -> None:
+def announce_named(entries) -> None:
+    """Follow up on arrivals that were announced before their name was known."""
+    announce_connected(entries, named_later=True)
+
+
+def announce_connected(entries, named_later: bool = False) -> None:
     global _generation, _clear_timer
     if not entries:
         return
@@ -367,13 +421,15 @@ def announce_connected(entries) -> None:
         for entry in entries:
             item_id = _message_id(entry)
             _active[item_id] = {
-                "line": _format_line(entry),
+                "line": _format_line(entry, named_later),
+                "tag": _tag(entry),
                 "expires": now + ALERT_TTL,
             }
 
         # Oldest first, newest last, so the newest line sits at the bottom
         # of the multi-line block.
         text = "\n".join(item["line"] for item in _active.values())
+        color = _batch_color({item["tag"] for item in _active.values()})
 
         if not text:
             return
@@ -386,21 +442,22 @@ def announce_connected(entries) -> None:
         _clear_timer.daemon = True
         _clear_timer.start()
 
-    _send_message(BATCH_ID, text)
+    _send_message(BATCH_ID, text, color)
 
 
 def _cooldown_tick(generation: int) -> None:
     global _cooldown_timer
-    with _cooldown_lock:
-        if generation != _cooldown_generation:
-            return
     if not cooldown_state.is_active():
+        with _cooldown_lock:
+            if generation != _cooldown_generation:
+                return
         stop_cooldown()
         return
-    _send_cooldown(tl("FSD cooldown"), COOLDOWN_TTL)
     with _cooldown_lock:
+        # Sent under the lock, so a late refresh cannot replace "FSD ready".
         if generation != _cooldown_generation:
             return
+        _send_cooldown(tl("FSD cooldown"), COOLDOWN_TTL)
         _cooldown_timer = threading.Timer(COOLDOWN_TICK_SECONDS, _cooldown_tick, args=(generation,))
         _cooldown_timer.daemon = True
         _cooldown_timer.start()
@@ -410,8 +467,6 @@ def start_cooldown() -> None:
     """Show a status-only FSD cooldown banner until the flag clears."""
     global _cooldown_generation, _cooldown_timer
     if not config.get_config("cooldown_timer", True):
-        return
-    if not config.get_config("cooldown_overlay", True):
         return
     if not config.get_config("overlay_announce", False):
         return
@@ -426,6 +481,22 @@ def start_cooldown() -> None:
             _cooldown_timer = None
     log.info("Overlay cooldown banner started")
     _cooldown_tick(generation)
+
+
+def finish_cooldown() -> None:
+    """The drive is ready: say so for a few seconds in place of the cooldown notice."""
+    global _cooldown_generation, _cooldown_timer
+    if not config.get_config("cooldown_timer", True) or not config.get_config("overlay_announce", False):
+        return
+    if not _ensure_imports():
+        return
+    with _cooldown_lock:
+        _cooldown_generation += 1
+        if _cooldown_timer is not None:
+            _cooldown_timer.cancel()
+            _cooldown_timer = None
+        _send_cooldown(tl("FSD ready"), READY_TTL, ALERT_COLOR)
+    log.info("Overlay FSD ready shown")
 
 
 def stop_cooldown() -> None:

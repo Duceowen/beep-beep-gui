@@ -152,6 +152,12 @@
 /* BeepBeep Cooldown */
 "BeepBeep Cooldown" = "BeepBeep Cooldown";
 
+"That was {NAME}" = "That was {NAME}";
+"GANKER" = "GANKER";
+"FOE" = "FOE";
+"FRIEND" = "FRIEND";
+"seen {COUNT}x" = "seen {COUNT}x";
+"killed {COUNT}x" = "killed {COUNT}x";
 "FSD cooldown" = "FSD cooldown";
 "BeepBeep Kills" = "BeepBeep Kills";
 "KILL: CMDR {NAME} ({RANK}) - {DETAILS}" = "KILL: CMDR {NAME} ({RANK}) - {DETAILS}";
@@ -161,9 +167,8 @@
 "CMDR {NAME} not known to Bot" = "CMDR {NAME} not known to Bot";
 "CMDR {NAME} @ {KILLS} K / {DEATHS} D{COMBAT}" = "CMDR {NAME} @ {KILLS} K / {DEATHS} D{COMBAT}";
 " <COMBAT LOGGER>" = " <COMBAT LOGGER>";
-"Show interdiction cooldown timer" = "Show interdiction cooldown timer";
-"Show cooldown in Modern Overlay" = "Show cooldown in Modern Overlay";
-"Starts when the interdiction target drops into normal space. Killing them clears it." = "Starts when the interdiction target drops into normal space. Killing them clears it.";
+"Show interdiction cooldown in Modern Overlay" = "Show interdiction cooldown in Modern Overlay";
+"Shows FSD cooldown after an interdiction, then FSD ready when your drive is back." = "Shows FSD cooldown after an interdiction, then FSD ready when your drive is back.";
 
 /* Hide help */
 "Hide help" = "Hide help";
@@ -513,3 +518,30 @@
 
 /* Could be: */
 "Could be:" = "Could be:";
+
+/* Name commanders */
+"Name commanders" = "Name commanders";
+
+/* Here now */
+"Here now" = "Here now";
+
+/* Met just now */
+"Met just now" = "Met just now";
+
+/* Met {COUNT} min ago */
+"Met {COUNT} min ago" = "Met {COUNT} min ago";
+
+/* Met over an hour ago */
+"Met over an hour ago" = "Met over an hour ago";
+
+/* Two rows have the same name. */
+"Two rows have the same name." = "Two rows have the same name.";
+
+/* This is {NAME} */
+"This is {NAME}" = "This is {NAME}";
+
+/* Name everyone here... */
+"Name everyone here..." = "Name everyone here...";
+
+/* FSD ready */
+"FSD ready" = "FSD ready";

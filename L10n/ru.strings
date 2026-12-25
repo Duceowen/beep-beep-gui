@@ -158,9 +158,8 @@
 "CMDR {NAME} not known to Bot" = "CMDR {NAME} not known to Bot";
 "CMDR {NAME} @ {KILLS} K / {DEATHS} D{COMBAT}" = "CMDR {NAME} @ {KILLS} K / {DEATHS} D{COMBAT}";
 " <COMBAT LOGGER>" = " <COMBAT LOGGER>";
-"Show interdiction cooldown timer" = "Show interdiction cooldown timer";
-"Show cooldown in Modern Overlay" = "Show cooldown in Modern Overlay";
-"Starts when the interdiction target drops into normal space. Killing them clears it." = "Starts when the interdiction target drops into normal space. Killing them clears it.";
+"Show interdiction cooldown in Modern Overlay" = "Show interdiction cooldown in Modern Overlay";
+"Shows FSD cooldown after an interdiction, then FSD ready when your drive is back." = "Shows FSD cooldown after an interdiction, then FSD ready when your drive is back.";
 
 /* Hide help */
 "Hide help" = "Скрыть справку";
@@ -510,3 +509,48 @@
 
 /* Could be: */
 "Could be:" = "Возможно:";
+
+/* That was {NAME} */
+"That was {NAME}" = "Это был {NAME}";
+
+/* GANKER */
+"GANKER" = "ГАНКЕР";
+
+/* FOE */
+"FOE" = "ВРАГ";
+
+/* FRIEND */
+"FRIEND" = "ДРУГ";
+
+/* seen {COUNT}x */
+"seen {COUNT}x" = "встреч: {COUNT}";
+
+/* killed {COUNT}x */
+"killed {COUNT}x" = "убит: {COUNT}";
+
+/* Name commanders */
+"Name commanders" = "Назвать командиров";
+
+/* Here now */
+"Here now" = "Сейчас здесь";
+
+/* Met just now */
+"Met just now" = "Встречен только что";
+
+/* Met {COUNT} min ago */
+"Met {COUNT} min ago" = "Встречен {COUNT} мин назад";
+
+/* Met over an hour ago */
+"Met over an hour ago" = "Встречен более часа назад";
+
+/* Two rows have the same name. */
+"Two rows have the same name." = "В двух строках одинаковое имя.";
+
+/* This is {NAME} */
+"This is {NAME}" = "Это {NAME}";
+
+/* Name everyone here... */
+"Name everyone here..." = "Назвать всех присутствующих...";
+
+/* FSD ready */
+"FSD ready" = "FSD готов";

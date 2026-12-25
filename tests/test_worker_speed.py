@@ -7,6 +7,7 @@ import datetime
 import time
 import unittest
 
+from test_name_candidates import later
 from test_scenarios import add_row, ch, fresh_history, location
 
 
@@ -91,8 +92,10 @@ class LazyKnownNames(unittest.TestCase):
 
     def test_waiting_name_is_still_given_to_the_unknown(self):
         self.chat("Fresh Name")
-        self.settle("fresh name")
-        self.h._resolve_unknown_names()
+        self.h._note_candidates_tick()
+        self.assertEqual(self.h.seen_data["1"]["name"], "unknown")
+        with later():
+            self.h._note_candidates_tick()
         self.assertEqual(self.h.seen_data["1"]["name"], "Fresh Name")
 
     def test_saved_name_is_not_given_to_another_commander(self):
@@ -100,6 +103,8 @@ class LazyKnownNames(unittest.TestCase):
         if "taken name" in self.h._names._pending:
             self.settle("taken name")
         self.h._resolve_unknown_names()
+        with later():
+            self.h._note_candidates_tick()
         self.assertEqual(self.h.seen_data["1"]["name"], "unknown")
 
 

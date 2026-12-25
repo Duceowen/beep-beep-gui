@@ -13,8 +13,13 @@ kills_backfilled.txt
 # Local runtime data
 beep_marks.jsonl
 instance_presence.json
+name_candidates.json
 recordings/
 *.bak-*
 *.tmp
+code-backup-*/
 
-name_candidates.json
+# Your own sounds. Only the defaults and quack.wav ship.
+/sounds/*
+!/sounds/default/
+!/sounds/quack.wav

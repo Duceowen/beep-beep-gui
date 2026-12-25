@@ -158,9 +158,8 @@
 "CMDR {NAME} not known to Bot" = "CMDR {NAME} not known to Bot";
 "CMDR {NAME} @ {KILLS} K / {DEATHS} D{COMBAT}" = "CMDR {NAME} @ {KILLS} K / {DEATHS} D{COMBAT}";
 " <COMBAT LOGGER>" = " <COMBAT LOGGER>";
-"Show interdiction cooldown timer" = "Show interdiction cooldown timer";
-"Show cooldown in Modern Overlay" = "Show cooldown in Modern Overlay";
-"Starts when the interdiction target drops into normal space. Killing them clears it." = "Starts when the interdiction target drops into normal space. Killing them clears it.";
+"Show interdiction cooldown in Modern Overlay" = "Show interdiction cooldown in Modern Overlay";
+"Shows FSD cooldown after an interdiction, then FSD ready when your drive is back." = "Shows FSD cooldown after an interdiction, then FSD ready when your drive is back.";
 
 /* Hide help */
 "Hide help" = "Yardımı gizle";
@@ -510,3 +509,48 @@
 
 /* Could be: */
 "Could be:" = "Belki:";
+
+/* That was {NAME} */
+"That was {NAME}" = "O kişi {NAME} idi";
+
+/* GANKER */
+"GANKER" = "GANKER";
+
+/* FOE */
+"FOE" = "DÜŞMAN";
+
+/* FRIEND */
+"FRIEND" = "DOST";
+
+/* seen {COUNT}x */
+"seen {COUNT}x" = "{COUNT} kez görüldü";
+
+/* killed {COUNT}x */
+"killed {COUNT}x" = "{COUNT} kez öldürüldü";
+
+/* Name commanders */
+"Name commanders" = "Komutanları adlandır";
+
+/* Here now */
+"Here now" = "Şu anda burada";
+
+/* Met just now */
+"Met just now" = "Az önce karşılaşıldı";
+
+/* Met {COUNT} min ago */
+"Met {COUNT} min ago" = "{COUNT} dk önce karşılaşıldı";
+
+/* Met over an hour ago */
+"Met over an hour ago" = "Bir saatten uzun süre önce karşılaşıldı";
+
+/* Two rows have the same name. */
+"Two rows have the same name." = "İki satırda aynı ad var.";
+
+/* This is {NAME} */
+"This is {NAME}" = "Bu {NAME}";
+
+/* Name everyone here... */
+"Name everyone here..." = "Buradaki herkesi adlandır...";
+
+/* FSD ready */
+"FSD ready" = "FSD hazır";

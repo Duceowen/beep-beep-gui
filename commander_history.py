@@ -299,6 +299,11 @@ _LOAD_BATCH_SECONDS = 12.0
 _RESTART_BATCH_SECONDS = 60.0
 _REANNOUNCE_SECONDS = 60.0
 _BACKUP_KEEP = 10
+# Also keep the first startup copy of this many days, so a run of restarts
+# cannot push out every older copy.
+_BACKUP_KEEP_DAYS = 14
+# An unnamed arrival named within this long gets a "That was X" overlay line.
+_NAME_FOLLOWUP_SECONDS = 600.0
 _SAVE_INTERVAL_SECONDS = 5.0
 
 
@@ -1100,8 +1105,10 @@ class CommanderHistoryManager:
         self._gui_listener: Callable[[dict], None] | None = None
         self._sound_listener: Callable[[dict], None] | None = None
         self._overlay_listener: Callable[[list], None] | None = None
+        self._named_listener: Callable[[list], None] | None = None
+        # cid -> monotonic time of an announced arrival that had no name yet.
+        self._awaiting_name: dict[str, float] = {}
         self._cooldown_listener: Callable[[str, str | None, float], None] | None = None
-        self._cooldown_left_listener: Callable[[str], None] | None = None
         self.worker_thread: threading.Thread | None = None
         self.worker_stop_event = threading.Event()
         self.changed = False
@@ -1111,7 +1118,7 @@ class CommanderHistoryManager:
         self._reset_timer: threading.Timer | None = None
         self._lock = threading.Lock()    
         self.last_interactions: dict[str, set[str]] = {}
-        self._names = UnknownNameResolver()
+        self._names = UnknownNameResolver(roles_only=True)
         location.on_instance_reset = self.forget_pending_names
         self._session_start: datetime.datetime | None = None
         self._last_jump: datetime.datetime | None = None
@@ -2045,6 +2052,37 @@ class CommanderHistoryManager:
             }
         if self._sound_listener:
             self._sound_listener([info])
+        self._show_arrivals([info])
+
+    def _show_arrivals(self, entries) -> None:
+        """Put announced arrivals on the overlay, and watch the unnamed ones for a name."""
+        now = time.monotonic()
+        for info in entries:
+            if is_unknown_name(info.get("name")):
+                self._awaiting_name[str(info.get("commander_id"))] = now
+        if self._overlay_listener:
+            try:
+                self._overlay_listener(entries)
+            except Exception:
+                log.exception("Failed to show an arrival on the overlay")
+
+    def _announce_late_names(self) -> None:
+        """Worker step: say who an unnamed arrival was, once, while they are still here."""
+        if not self._awaiting_name:
+            return
+        now = time.monotonic()
+        named = []
+        for cid, since in list(self._awaiting_name.items()):
+            if now - since > _NAME_FOLLOWUP_SECONDS or not self.is_present(cid):
+                self._awaiting_name.pop(cid, None)
+                continue
+            if self._known_name(cid) is None:
+                continue
+            # None here means a typed name just cleared it (see note_manual_name).
+            if self._awaiting_name.pop(cid, None) is not None and not self._wing_muted(cid):
+                named.append(self.seen_data[cid])
+        if named and self._named_listener:
+            self._named_listener(named)
 
     def _one_edit_match(self, name):
         """One saved commander whose name is a single-character misspelling.
@@ -2164,6 +2202,7 @@ class CommanderHistoryManager:
         info = {"commander_id": name, "name": name, "sound": "neutral"}
         if self._sound_listener:
             self._sound_listener([info])
+        self._show_arrivals([info])
 
     def _promote_known_name(self, cmdr_id, name) -> bool:
         """If journal evidence was waiting on this name, announce that id now."""
@@ -2243,8 +2282,6 @@ class CommanderHistoryManager:
             return
         for cid in previous - listed:
             self._absent_since.setdefault(cid, moment)
-            if self._cooldown_left_listener:
-                self._cooldown_left_listener(cid)
         for cid in listed:
             since = self._absent_since.pop(cid, None)
             if since is None:
@@ -2301,6 +2338,13 @@ class CommanderHistoryManager:
         quiet pass rewrote that missing time to "now" instead of letting it age.
         """
         cid = str(cmdr_id)
+        if self._known_name(cid) is not None:
+            # You typed it, so the overlay does not need to tell you. It can
+            # also settle who the others here are.
+            self._awaiting_name.pop(cid, None)
+            self._candidates_due = True
+            self._unknown_cache = None
+            self._shared_cache = None
         inst = location.instance.get(cid)
         if not (isinstance(inst, dict) and inst.get("here")):
             return
@@ -2376,11 +2420,12 @@ class CommanderHistoryManager:
     def subscribe_overlay(self, cb: Callable[[list], None]):
         self._overlay_listener = cb
 
+    def subscribe_named(self, cb: Callable[[list], None]):
+        """Called when an arrival announced without a name gets one."""
+        self._named_listener = cb
+
     def subscribe_cooldown(self, cb: Callable[[str, str | None, float], None]):
         self._cooldown_listener = cb
-
-    def subscribe_cooldown_left(self, cb: Callable[[str], None]):
-        self._cooldown_left_listener = cb
 
     def load_seen_commanders(self):
         if not os.path.isfile(self.json_file_path) or os.path.getsize(self.json_file_path) == 0:
@@ -2778,14 +2823,21 @@ class CommanderHistoryManager:
         return self.apply_commander_import(plan)
 
     def backup_seen_commanders(self) -> None:
-        """Copy the saved file aside at startup and keep only the newest few copies."""
+        """Copy the saved file aside at startup. Keep the newest few copies and one per recent day."""
         if not os.path.isfile(self.json_file_path) or os.path.getsize(self.json_file_path) == 0:
             return
         try:
             os.makedirs(self.backup_dir, exist_ok=True)
             stamp = datetime.datetime.now().strftime("%Y%m%d-%H%M%S")
             shutil.copy2(self.json_file_path, os.path.join(self.backup_dir, f"seen_commanders-{stamp}.json"))
-            for old in self._backup_names()[:-_BACKUP_KEEP]:
+            names = self._backup_names()
+            first_of_day: dict[str, str] = {}
+            for name in names:
+                first_of_day.setdefault(name[:len("seen_commanders-YYYYMMDD")], name)
+            keep = set(names[-_BACKUP_KEEP:]) | set(list(first_of_day.values())[-_BACKUP_KEEP_DAYS:])
+            for old in names:
+                if old in keep:
+                    continue
                 os.remove(os.path.join(self.backup_dir, old))
         except OSError:
             log.exception("Failed to back up seen_commanders.json")
@@ -3017,7 +3069,7 @@ class CommanderHistoryManager:
         changed_entries: list[CommanderEntry] = []
         killed_unknown_ids = []
         new_wing_unknown_ids = []
-        updated_unknown: list[str] = []
+        updated_unknown: dict[str, float] = {}
     
         now_ts = time.time()
         jump_recent = location.jump_ts is not None and (now_ts - location.jump_ts <= 60)
@@ -3058,7 +3110,7 @@ class CommanderHistoryManager:
             if not isinstance(existing, dict) or is_unknown_name(existing.get("name")):
                 # The game updated this unnamed commander's row, so they share
                 # this instance even when the beep rules keep them silent.
-                updated_unknown.append(cmdr_id)
+                updated_unknown[cmdr_id] = ts.replace(tzinfo=datetime.timezone.utc).timestamp()
             previous_met = self._met_seen.get(cmdr_id)
             self._met_seen[cmdr_id] = ts
 
@@ -3327,7 +3379,7 @@ class CommanderHistoryManager:
             self.last_interactions[cmdr_id] = current_flags
     
         if updated_unknown:
-            self.name_candidates.note_present(updated_unknown, from_history=True)
+            self.name_candidates.note_present(updated_unknown, from_history=True, stamps=updated_unknown)
         stored = set(self.seen_data)
         self._resolve_unknown_names(
             [cid for cid in killed_unknown_ids if cid in stored],
@@ -3352,8 +3404,8 @@ class CommanderHistoryManager:
         if self._gui_listener and changed_entries:
             self._gui_listener(changed_entries)
 
-        if connected_entries and self._overlay_listener:
-            self._overlay_listener(connected_entries)
+        if connected_entries:
+            self._show_arrivals(connected_entries)
     
     
     
@@ -3479,9 +3531,7 @@ class CommanderHistoryManager:
         """Worker step: note who is here, and name anyone the visits now pin down."""
         try:
             self._decide_interdiction_name()
-            here = self._unknown_ids_here()
-            if here:
-                self.name_candidates.note_present(here)
+            self.name_candidates.set_here(self._unknown_ids_here())
             if self._tick % 40 == 0:
                 # A name typed in the list, or found another way, can leave a
                 # single unnamed commander for a name seen with several.
@@ -3489,7 +3539,7 @@ class CommanderHistoryManager:
                 if unknown != getattr(self, "_candidates_unknown_seen", None):
                     self._candidates_unknown_seen = unknown
                     self._candidates_due = True
-            if self._candidates_due:
+            if self._candidates_due or self.name_candidates.solve_due():
                 self._candidates_due = False
                 self._name_from_candidates()
             if time.monotonic() - self._candidates_saved_at >= _SAVE_INTERVAL_SECONDS:
@@ -3527,7 +3577,7 @@ class CommanderHistoryManager:
                 continue
             info["name"] = name
             updated.append(info)
-            log.info("Named commander %s as %s: the only unnamed commander present every time that name was seen", cmdr_id, name)
+            log.info("Named commander %s as %s: the only unnamed commander who fits everywhere that name was heard", cmdr_id, name)
             try:
                 self.recorder.record("named", {"id": cmdr_id, "name": name, "how": "visits"})
             except Exception:
@@ -3546,25 +3596,47 @@ class CommanderHistoryManager:
     def candidate_names(self, cmdr_id) -> list[str]:
         """Names this unnamed commander could have, for the Seen Commanders list.
 
-        Built for every unnamed id at once and reused for two seconds, so the
-        list can ask row by row."""
+        Built for every unnamed id at once and reused for half a second, so the
+        list can ask row by row. Names heard in this instance come first."""
         now = time.monotonic()
         cached = self._unknown_cache
-        if cached is None or now - cached[0] > 2.0:
+        if cached is None or now - cached[0] > 0.5:
             index = self.name_candidates.candidates_by_id(self._unknown_saved_ids())
             cached = (now, index)
             self._unknown_cache = cached
         return list(cached[1].get(str(cmdr_id), ()))
 
+    def unnamed_here(self) -> list[str]:
+        """Unnamed commanders in this instance, newest arrival first."""
+        return sorted(self._unknown_ids_here(), key=lambda cid: self._met_epoch(cid) or 0.0, reverse=True)
+
+    def _met_epoch(self, cmdr_id) -> float | None:
+        """When you met this commander on the current visit, as a UTC timestamp."""
+        met = self.name_candidates.met_at(cmdr_id)
+        if met is not None:
+            return met
+        info = self.seen_data.get(str(cmdr_id))
+        visits = info.get("encounters") if isinstance(info, dict) else None
+        last = visits[-1] if isinstance(visits, list) and visits else None
+        when = parse_seen_time(last.get("start")) if isinstance(last, dict) else None
+        return None if when is None else when.replace(tzinfo=datetime.timezone.utc).timestamp()
+
+    def seconds_since_met(self, cmdr_id) -> int | None:
+        met = self._met_epoch(cmdr_id)
+        return None if met is None else max(0, int(time.time() - met))
+
     def _note_candidate_names(self, entry: dict) -> None:
         """Remember names that put someone in this instance and match no saved commander."""
         try:
+            heard = parse_seen_time(entry.get("timestamp"))
+            heard_at = None if heard is None else heard.replace(tzinfo=datetime.timezone.utc).timestamp()
             for kind, name in journal_player_names(entry):
                 if kind not in EVIDENCE_KINDS or self.name_candidates.heard_this_visit(name):
                     continue
                 if self.resolve_commander(name) is not None:
                     continue
-                self.name_candidates.note_heard(kind, name, ())
+                self.name_candidates.note_heard(kind, name, (), heard_at=heard_at)
+                self._unknown_cache = None
         except Exception:
             log.exception("Could not note a name for matching across visits")
 
@@ -4420,6 +4492,7 @@ class CommanderHistoryManager:
                     self.release_stale_pending,
                     self._resolve_unknown_names,
                     self._note_candidates_tick,
+                    self._announce_late_names,
                     self._apply_kill_tally if self._tick % 7 == 0 else None,
                     self._expire_quiet_presence,
                     self.flush_instance_seen,

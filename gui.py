@@ -11,21 +11,16 @@ from commander_names import is_unknown_name
 from commander_history import backup_list_kind, describe_import_plan, history_inst, import_plan_lines, add_alias
 from beep_beep import beep_inst, sound_inst
 import clickthrough
+import theming
+from naming_window import NamingWindow
 import cooldown_timer
 from status_flags import is_scanner_focus, on_foot_from_status
 from overlay_announcer import (
-    start_cooldown as start_overlay_cooldown,
     stop_cooldown as stop_overlay_cooldown,
 )
 from i18n import shown_error, tl
 from lifetime import lifetime
 from logutil import log
-
-try:
-    import theme as edmc_theme
-except Exception:
-    edmc_theme = None
-
 
 _WIN_DATETIME_FMT = None
 
@@ -41,49 +36,14 @@ COLUMN_LABELS = (
     ("kills", "Kills"),
     ("last_seen", "Last Encounter"),
 )
-COLUMN_BUFFER = 24
+# Right-aligned, so the digits line up. The cells end this far from the column edge.
+NUMBER_COLUMNS = ("seen_count", "kills")
+CELL_PAD = 10
+CELL_LEFT = 6
+# Tk 8.6, which EDMC ships, adds this to both sides of every cell. Tk 9 does not.
+TK_CELL_PAD = 4 if tk.TkVersion < 9 else 0
 DIVIDER_HIT = 8
 DIVIDER_LINE = 1
-
-
-def _hex_channels(color):
-    text = str(color or "").strip().lstrip("#")
-    if len(text) == 3:
-        text = "".join(ch * 2 for ch in text)
-    if len(text) != 6:
-        return None
-    try:
-        return tuple(int(text[i:i + 2], 16) for i in (0, 2, 4))
-    except ValueError:
-        return None
-
-
-def _mix_hex(start, end, amount):
-    left = _hex_channels(start)
-    right = _hex_channels(end)
-    if left is None or right is None:
-        return None
-    mixed = []
-    for a, b in zip(left, right):
-        mixed.append(int(round(a + (b - a) * amount)))
-    return "#%02x%02x%02x" % tuple(mixed)
-
-
-def selection_colors(background, foreground):
-    """Bar and text for a clicked row.
-
-    The list text uses the theme accent. Painting the selection with that
-    same accent makes a click look like the row is present.
-    """
-    text = foreground or "#f2f2f2"
-    bg = background or "#1c1c1c"
-    channels = _hex_channels(bg)
-    if channels is None:
-        return "#3a3a3a", text
-    luminance = (0.299 * channels[0] + 0.587 * channels[1] + 0.114 * channels[2]) / 255
-    toward = "#000000" if luminance > 0.6 else "#ffffff"
-    bar = _mix_hex(bg, toward, 0.22) or "#3a3a3a"
-    return bar, text
 
 
 def layout_seen_columns(available, visible, fixed, mins):
@@ -111,8 +71,6 @@ def layout_seen_columns(available, visible, fixed, mins):
         for col, width in zip(held, scaled):
             widths[col] = width
     elif available >= held_sum + slack_min:
-        widths[slack] = available - held_sum
-    elif available > held_sum:
         widths[slack] = available - held_sum
     else:
         slack_w = slack_min if available > slack_min + len(held) else 1
@@ -238,23 +196,15 @@ def _win_datetime_format():
     return _WIN_DATETIME_FMT
 
 
-def _tk_default(widget, option):
-    """Tk's own default for one option. Only used until EDMC supplies its palette."""
-    probe = tk.Label(widget)
-    try:
-        return probe.cget(option)
-    finally:
-        probe.destroy()
-
-
 class ThemedScrollbar(tk.Canvas):
+    MIN_THUMB = 32
+
     # No colours are chosen here. apply_theme() sets them from EDMC's palette.
-    def __init__(self, master, command=None, width=14, **kw):
+    def __init__(self, master, command=None, width=10, **kw):
         kw.setdefault("highlightthickness", 0)
         kw.setdefault("bd", 0)
         super().__init__(master, width=width, **kw)
         self.command = command
-        self._trough = None
         self._thumb = None
         self._thumb_active = None
         self._first = 0.0
@@ -269,19 +219,9 @@ class ThemedScrollbar(tk.Canvas):
         self.bind("<ButtonRelease-1>", self._on_release)
 
     def apply_theme(self, palette):
-        bg = palette.get("background")
-        fg = palette.get("foreground")
-        abg = palette.get("activebackground") or fg
-        if bg:
-            self._trough = bg
-            try:
-                self.configure(background=bg)
-            except Exception:
-                pass
-        if fg:
-            self._thumb = fg
-        if abg:
-            self._thumb_active = abg
+        self._thumb = palette["border"]
+        self._thumb_active = palette["foreground"]
+        self.configure(background=palette["background"])
         self._redraw()
 
     def set(self, first, last):
@@ -302,14 +242,16 @@ class ThemedScrollbar(tk.Canvas):
             self._top = 0
             self._bottom = h
             return
-        top = int(self._first * h)
-        bottom = int(self._last * h)
-        if bottom - top < 8:
-            bottom = min(h, top + 8)
+        # A long list would shrink the handle to a sliver, so it has a smallest
+        # size and travels over what is left of the track.
+        span = self._last - self._first
+        size = min(h, max(self.MIN_THUMB, int(span * h)))
+        top = int(round(self._first / (1.0 - span) * (h - size)))
+        bottom = top + size
         self._top = top
         self._bottom = bottom
-        color = (self._thumb_active if self._drag else self._thumb) or _tk_default(self, "foreground")
-        self.create_rectangle(2, top + 1, w - 2, bottom - 1, fill=color, outline="", tags="thumb")
+        color = (self._thumb_active if self._drag else self._thumb) or theming.plain_shade(self)
+        self.create_rectangle(1, top + 1, w - 1, bottom - 1, fill=color, outline="", tags="thumb")
 
     def _on_press(self, event):
         h = self.winfo_height() or 1
@@ -334,7 +276,11 @@ class ThemedScrollbar(tk.Canvas):
     def _move_to(self, top, height):
         if not self.command:
             return
-        frac = max(0.0, min(1.0, top / height))
+        track = height - (self._bottom - self._top)
+        if track <= 0:
+            return
+        span = self._last - self._first
+        frac = max(0.0, min(1.0, top / track)) * (1.0 - span)
         self.command("moveto", frac)
 
 
@@ -347,7 +293,6 @@ class HeaderDivider(tk.Canvas):
             width=DIVIDER_HIT,
             height=8,
             cursor="sb_h_double_arrow",
-            background="#2a2a2a",
             highlightthickness=0,
             bd=0,
         )
@@ -355,7 +300,7 @@ class HeaderDivider(tk.Canvas):
         self.grip_width = DIVIDER_HIT
         self.line = self.create_line(
             DIVIDER_HIT // 2, 0, DIVIDER_HIT // 2, 8,
-            width=DIVIDER_LINE, fill="#f2f2f2",
+            width=DIVIDER_LINE,
         )
         self.bind("<Configure>", self._place_line, add="+")
 
@@ -364,17 +309,16 @@ class HeaderDivider(tk.Canvas):
         height = max(1, self.winfo_height())
         x = width // 2
         try:
-            self.coords(self.line, x, 0, x, height)
+            inset = height // 5
+            self.coords(self.line, x, inset, x, height - inset)
             self.itemconfigure(self.line, width=DIVIDER_LINE)
         except Exception:
             pass
 
     def apply_theme(self, palette):
-        foreground = palette.get("foreground") or "#f2f2f2"
-        background = palette.get("background") or "#2a2a2a"
         try:
-            self.configure(background=background)
-            self.itemconfigure(self.line, fill=foreground, width=DIVIDER_LINE)
+            self.configure(background=palette["background"])
+            self.itemconfigure(self.line, fill=palette["border"], width=DIVIDER_LINE)
         except Exception:
             pass
 
@@ -512,12 +456,6 @@ class SeenCommandersGUI:
         if not enabled:
             cooldown_timer.stop()
             stop_overlay_cooldown()
-
-    def _on_cooldown_overlay_toggle(self, enabled):
-        if not enabled:
-            stop_overlay_cooldown()
-        elif config.get_config("cooldown_timer", True) and cooldown_timer.is_active():
-            start_overlay_cooldown()
 
     def open(self, parent):
         self.parent = parent
@@ -1000,7 +938,7 @@ class SeenCommandersGUI:
             if last_var is not None:
                 last_var.set(label)
             try:
-                self.tree.set(item_id, "name", name)
+                self._set_name_cell(item_id, name)
                 self.tree.set(item_id, "last_seen", label)
             except tk.TclError:
                 continue
@@ -1075,6 +1013,13 @@ class SeenCommandersGUI:
         cached = getattr(self, "_user_fixed", None)
         if isinstance(cached, dict):
             return cached
+        if not config.get_config("seen_widths_refit", False):
+            # Widths saved before the columns were tightened hold the old
+            # spare room. Drop them once; dragging a line saves new ones.
+            config.set_config("seen_widths_refit", True)
+            if not self._legacy_share_save(self._saved_col_widths()):
+                config.set_config("seen_col_widths", {})
+            config.save_config()
         saved = self._saved_col_widths()
         keys = ("seen_count", "kills", "last_seen")
         if not self._legacy_share_save(saved):
@@ -1146,30 +1091,32 @@ class SeenCommandersGUI:
         """Widths Sound, Seen, and Last Encounter keep until the window is too narrow.
 
         Name is not included. It stays on the left and fills the remaining space.
-        Last Encounter never starts narrower than the full date and time.
+        None of them starts narrower than the text it holds.
         """
         content = self._locked_widths()
         user = self._user_fixed_widths()
-        sound = user.get("sound", content.get("sound", 0))
-        seen = user.get("seen_count", content.get("seen_count", 0))
-        kills = user.get("kills", content.get("kills", 0))
-        last_floor = int(content.get("last_seen", 0))
-        last_user = user.get("last_seen")
-        last = last_floor if last_user is None else max(last_floor, int(last_user))
-        return {"sound": int(sound), "seen_count": int(seen), "kills": int(kills), "last_seen": int(last)}
+        # A saved width can be too narrow after EDMC's text size changes.
+        return {
+            col: max(int(user.get(col, content.get(col, 0))), self._fixed_floor(col))
+            for col in ("sound", "seen_count", "kills", "last_seen")
+        }
 
     def _fixed_floor(self, col):
-        if col == "last_seen":
-            return max(1, int(self._locked_widths().get("last_seen", self._min_label_width(col))))
-        return max(1, self._min_label_width(col))
+        """Never narrower than the text in the column, with its padding."""
+        return max(1, int(self._locked_widths().get(col, 0)) or self._min_label_width(col))
 
-    def _text_px(self, text):
-        """Pixel width of text in the default font. Results are remembered, because
-        column fitting measures every row and most of the same strings come back."""
+    def _sorted_column(self):
+        return getattr(self, "_arrow_col", None) or config.get_config("sort_field", "last_seen")
+
+    def _text_px(self, text, bold=True):
+        """Pixel width of text. Results are remembered, because column fitting
+        measures every row and most of the same strings come back.
+
+        Bold by default: headers and the rows of commanders here are bold."""
         try:
-            font = tkFont.nametofont("TkDefaultFont")
+            font = self._bold_font() if bold else tkFont.nametofont("TkDefaultFont")
             value = "" if text is None else str(text)
-            key = (font.cget("family"), font.cget("size"), value)
+            key = (font.cget("family"), font.cget("size"), bold, value)
             memo = self.__dict__.setdefault("_px_memo", {})
             px = memo.get(key)
             if px is None:
@@ -1180,6 +1127,39 @@ class SeenCommandersGUI:
             return px
         except Exception:
             return MIN_COL_WIDTH
+
+    def _fit_text(self, text, room, bold):
+        """Text cut to room pixels, ending in an ellipsis. Tk only clips it."""
+        if room <= 0 or self._text_px(text, bold) <= room:
+            return text
+        low, high = 0, len(text)
+        while low < high:
+            middle = (low + high + 1) // 2
+            if self._text_px(text[:middle].rstrip(" /") + "\u2026", bold) <= room:
+                low = middle
+            else:
+                high = middle - 1
+        return text[:low].rstrip(" /") + "\u2026"
+
+    def _name_cell(self, item):
+        """The whole name of a row, which may be shortened on screen."""
+        full = self.__dict__.setdefault("_full_names", {})
+        return full[item] if item in full else self.tree.set(item, "name")
+
+    def _set_name_cell(self, item, text):
+        text = str(text)
+        self.__dict__.setdefault("_full_names", {})[item] = text
+        width = (getattr(self, "_applied_widths", None) or {}).get("name", 0)
+        shown = self._fit_text(text, width - CELL_LEFT - CELL_PAD, bool(self.tree.tag_has("here", item)))
+        if self.tree.set(item, "name") != shown:
+            self.tree.set(item, "name", shown)
+
+    def _fit_names(self):
+        """Shorten or restore every name after the Name column changes width."""
+        names = {item: self._name_cell(item) for item in self.tree.get_children("")}
+        self._full_names = names
+        for item, text in names.items():
+            self._set_name_cell(item, text)
 
     def _wide_timestamp_sample(self):
         fmt = _win_datetime_format()
@@ -1209,18 +1189,24 @@ class SeenCommandersGUI:
         for col, label in COLUMN_LABELS:
             if col == "name":
                 continue
-            widest = self._text_px(tl(label)) + self._text_px(" \u25bc")
+            widest = self._text_px(tl(label))
+            if col == self._sorted_column():
+                # Only the sorted column shows an arrow, so only it needs the room.
+                widest += self._text_px(" \u25bc")
             if col == "last_seen":
                 widest = max(
                     widest,
-                    self._text_px(self._wide_timestamp_sample()),
+                    self._text_px(self._wide_timestamp_sample(), bold=False),
                     self._text_px(tl("Now")),
                     self._text_px(tl("Last Seen {MINUTES}m ago").format(MINUTES=99)),
                     self._text_px(tl("Last Seen {SECONDS}s ago").format(SECONDS=59)),
                 )
             if tree_ok:
                 widest = max(widest, self._widest_cell(column_values.get(col, ())))
-            locked[col] = widest + COLUMN_BUFFER
+                if col == "last_seen":
+                    # Dates are on ordinary rows, which are not bold.
+                    widest = max(widest, self._widest_cell(column_values.get("dates", ()), bold=False))
+            locked[col] = widest + CELL_LEFT + CELL_PAD
         self._locked_cache = locked
         self._content_dirty = False
         return locked
@@ -1233,6 +1219,11 @@ class SeenCommandersGUI:
         """
         wanted = [col for col, _label in COLUMN_LABELS if col != "name"]
         found = {col: set() for col in wanted}
+        found["dates"] = set()
+        try:
+            here = set(tree.tag_has("here"))
+        except Exception:
+            here = set()
         try:
             items = tree.get_children("")
         except Exception:
@@ -1245,18 +1236,19 @@ class SeenCommandersGUI:
             for col in wanted:
                 value = row.get(col)
                 if value is not None:
-                    found[col].add(str(value))
+                    plain = col == "last_seen" and item not in here
+                    found["dates" if plain else col].add(str(value))
         return found
 
-    def _widest_cell(self, values) -> int:
+    def _widest_cell(self, values, bold=True) -> int:
         """Pixel width of the widest text. The font is looked up once per call."""
         if not values:
             return 0
         try:
-            font = tkFont.nametofont("TkDefaultFont")
-            prefix = (font.cget("family"), font.cget("size"))
+            font = self._bold_font() if bold else tkFont.nametofont("TkDefaultFont")
+            prefix = (font.cget("family"), font.cget("size"), bold)
         except Exception:
-            return max(self._text_px(value) for value in values)
+            return max(self._text_px(value, bold) for value in values)
         memo = self.__dict__.setdefault("_px_memo", {})
         widest = 0
         for value in values:
@@ -1314,7 +1306,10 @@ class SeenCommandersGUI:
             except Exception:
                 pass
             self._display_columns = shown
+        before = (getattr(self, "_applied_widths", None) or {}).get("name")
         self._applied_widths = applied
+        if applied.get("name") != before:
+            self._fit_names()
 
     def _apply_initial_col_widths(self, parent):
         width = self._widget_width(parent)
@@ -1415,30 +1410,6 @@ class SeenCommandersGUI:
         self._fitted_cheap = None
         self._fit_columns()
 
-    def _menu_palette(self):
-        palette = dict(self._edmc_palette())
-        background = palette.get("background")
-        foreground = palette.get("foreground")
-        if not background or not foreground:
-            header = getattr(self, "header_frame", None)
-            label = None
-            labels = getattr(self, "header_labels", None) or {}
-            if labels:
-                label = next(iter(labels.values()))
-            try:
-                background = background or header.cget("background")
-            except Exception:
-                background = background or "#1c1c1c"
-            try:
-                foreground = foreground or (label.cget("foreground") if label is not None else None)
-            except Exception:
-                foreground = foreground or "#f2f2f2"
-        palette["background"] = background or "#1c1c1c"
-        palette["foreground"] = foreground or "#f2f2f2"
-        palette["activebackground"] = palette.get("activebackground") or palette["foreground"]
-        palette["activeforeground"] = palette.get("activeforeground") or palette["background"]
-        return palette
-
     def _close_column_menu(self):
         popup = getattr(self, "_column_menu", None)
         self._column_menu = None
@@ -1500,6 +1471,7 @@ class SeenCommandersGUI:
             width=2, capstyle="round", joinstyle="round", fill=foreground,
         )
         canvas._beep_check_items = (box, tick)
+        canvas._beep_colors = palette
         text = tk.Label(
             row,
             text=label,
@@ -1512,8 +1484,7 @@ class SeenCommandersGUI:
         text.pack(side="left", fill="x", expand=True, padx=(0, 14), pady=2)
 
         def redraw():
-            checked = bool(self._column_vars[col].get())
-            canvas.itemconfigure(tick, state=("normal" if checked else "hidden"))
+            theming.paint_check(canvas, self._column_vars[col].get(), hover=row.cget("background") == active)
 
         def toggle(_event=None):
             var = self._column_vars[col]
@@ -1524,15 +1495,13 @@ class SeenCommandersGUI:
 
         def enter(_event=None):
             row.configure(background=active)
-            canvas.configure(background=active)
             text.configure(background=active, foreground=active_foreground)
-            canvas.itemconfigure(box, fill=active)
+            redraw()
 
         def leave(_event=None):
             row.configure(background=background)
-            canvas.configure(background=background)
             text.configure(background=background, foreground=foreground)
-            canvas.itemconfigure(box, fill=background)
+            redraw()
 
         for widget in (row, canvas, text):
             widget.bind("<Button-1>", toggle)
@@ -1627,14 +1596,14 @@ class SeenCommandersGUI:
             return "break"
         self._close_column_menu()
         self._sync_column_vars()
-        palette = self._menu_palette()
+        palette = self._edmc_palette()
         popup = tk.Toplevel(self.window)
         self._track_toplevel(popup)
         # Keep it hidden until it has a position. A borderless window on
         # Windows otherwise opens at the top-right of the screen.
         popup.withdraw()
         popup.overrideredirect(True)
-        popup.configure(background=palette["foreground"], highlightthickness=0, bd=0)
+        popup.configure(background=palette["border"], highlightthickness=0, bd=0)
         try:
             popup.attributes("-topmost", bool(self.window.attributes("-topmost")))
         except Exception:
@@ -1986,20 +1955,57 @@ class SeenCommandersGUI:
             popup.attributes("-topmost", True)
         except Exception:
             pass
-        bg = palette.get("background") or _tk_default(popup, "background")
-        fg = palette.get("foreground") or _tk_default(popup, "foreground")
+        bg = palette["background"]
+        fg = palette["foreground"]
         active_bg = palette.get("activebackground") or bg
         active_fg = palette.get("activeforeground") or fg
-        popup.configure(background=fg)
+        popup.configure(background=palette["border"])
         inner = tk.Frame(popup, background=bg, highlightthickness=0, bd=0)
         inner.pack(fill="both", expand=True, padx=1, pady=1)
+
+        def add_separator():
+            tk.Frame(inner, height=1, background=palette["border"]).pack(fill="x", padx=8, pady=3)
+
+        def add_naming_item(text, action):
+            item = tk.Label(
+                inner, text=text, anchor="w", background=bg, foreground=fg, padx=10, pady=3, cursor="hand2",
+            )
+            item.pack(fill="x")
+            item.bind("<Enter>", lambda _e: item.configure(background=active_bg, foreground=active_fg))
+            item.bind("<Leave>", lambda _e: item.configure(background=bg, foreground=fg))
+
+            def run(_e):
+                self._close_beep_mark_menu()
+                action()
+
+            item.bind("<Button-1>", run)
+
+        info = history_inst.seen_data.get(cmdr_id)
+        if isinstance(info, dict) and is_unknown_name(info.get("name")):
+            try:
+                options = history_inst.candidate_names(cmdr_id)
+            except Exception:
+                options = []
+            for option in options[:6]:
+                add_naming_item(
+                    tl("This is {NAME}").format(NAME=option),
+                    lambda value=option: self.save_commanders([(cmdr_id, value, None)]),
+                )
+            if self._several_unnamed_here(cmdr_id):
+                px, py = self._pointer_root(event)
+                add_naming_item(
+                    tl("Name everyone here..."), lambda: self.open_naming_window(cmdr_id, px + 20, py - 20),
+                )
+            if inner.winfo_children():
+                add_separator()
         title = tk.Label(
             inner,
             text=tl("Report beep issue"),
             anchor="w",
             background=bg,
-            foreground=fg,
-            padx=8,
+            foreground=palette["muted"],
+            font=self._bold_font(),
+            padx=10,
             pady=4,
         )
         title.pack(fill="x")
@@ -2029,6 +2035,7 @@ class SeenCommandersGUI:
             row.bind("<Enter>", enter)
             row.bind("<Leave>", leave)
             row.bind("<Button-1>", click)
+        add_separator()
         remove_row = tk.Label(
             inner,
             text=tl("Remove from list..."),
@@ -2069,6 +2076,59 @@ class SeenCommandersGUI:
             pass
         self._move_popup(popup, x, y)
         return "break"
+
+    def save_commanders(self, entries):
+        """Save names and sounds set by hand. entries: (id, name, sound or None to keep it)."""
+        for cmdr_id, new_name, new_sound in entries:
+            info = history_inst.seen_data.get(cmdr_id)
+            if not isinstance(info, dict):
+                continue
+            new_sound = new_sound or str(info.get("sound") or "neutral")
+            add_alias(info, info.get("name"), new_name)
+            info["name"] = new_name
+            info["sound"] = new_sound
+            history_inst.note_manual_name(cmdr_id)
+            if cmdr_id in self.name_vars:
+                self.name_vars[cmdr_id].set(new_name)
+            if cmdr_id in self.sound_vars:
+                self.sound_vars[cmdr_id].set(new_sound)
+            row_id = self.tree_items.get(cmdr_id)
+            if row_id:
+                self._set_name_cell(row_id, new_name)
+                self.tree.set(row_id, "sound", self._sound_text(new_sound))
+                self.tree.set(row_id, "last_seen", self.display_last_seen(cmdr_id, info))
+        history_inst.save_seen_commanders()
+        self.sort_rows(config.get_config("sort_field", "last_seen"), config.get_config("sort_asc", False))
+
+    def _several_unnamed_here(self, cmdr_id) -> bool:
+        """True when this commander is one of two or more unnamed ones here."""
+        try:
+            ids = history_inst.unnamed_here()
+        except Exception:
+            return False
+        return len(ids) > 1 and str(cmdr_id) in ids
+
+    def open_naming_window(self, cmdr_id, x, y):
+        current = getattr(self, "_edit_popup", None)
+        try:
+            if current is not None and current.winfo_exists():
+                current.destroy()
+        except tk.TclError:
+            pass
+        popup = NamingWindow(self, cmdr_id)
+        # Shares the editor's slot, so the row highlight stays while it is open.
+        self._edit_popup = popup.window
+
+        def forget(event, editor=popup.window):
+            if event.widget is not editor:
+                return
+            if getattr(self, "_edit_popup", None) is editor:
+                self._edit_popup = None
+            self._arm_selection_clear()
+
+        popup.window.bind("<Destroy>", forget, add="+")
+        self._cancel_selection_clear()
+        popup.show(x, y)
 
     def _confirm_remove_commander(self, cmdr_id):
         cmdr_id = str(cmdr_id)
@@ -2154,8 +2214,8 @@ class SeenCommandersGUI:
             except Exception:
                 pass
         palette = self._edmc_palette()
-        bg = palette.get("background") or _tk_default(win, "background")
-        fg = palette.get("foreground") or _tk_default(win, "foreground")
+        bg = palette["background"]
+        fg = palette["foreground"]
         tip = tk.Label(win, text=text, background=bg, foreground=fg, padx=8, pady=4, relief="solid", bd=1)
         tip.place(relx=0.5, rely=0.02, anchor="n")
         self._mark_feedback = tip
@@ -2183,6 +2243,10 @@ class SeenCommandersGUI:
             return
     
         info = history_inst.seen_data[cmdr_id]
+        unnamed = is_unknown_name(info.get("name"))
+        if unnamed and self._several_unnamed_here(cmdr_id):
+            self.open_naming_window(cmdr_id, event.x_root + 20, event.y_root - 20)
+            return
     
         popup = tk.Toplevel(self.window)
         # Keep hidden until it is placed, then show once. Moving a visible window
@@ -2247,37 +2311,17 @@ class SeenCommandersGUI:
 
         
         def save_popup_changes():
-            new_name = name_var.get()
-            new_sound = sound_var.get().lower() 
-        
-            self.name_vars[cmdr_id].set(new_name)
-            self.sound_vars[cmdr_id].set(new_sound)
-
-            add_alias(history_inst.seen_data[cmdr_id], history_inst.seen_data[cmdr_id].get("name"), new_name)
-            history_inst.seen_data[cmdr_id]["name"] = new_name
-            history_inst.seen_data[cmdr_id]["sound"] = new_sound
-            history_inst.note_manual_name(cmdr_id)
-
-            self.tree.set(row_id, "name", new_name)
-            self.tree.set(row_id, "sound", new_sound.capitalize())
-            self.tree.set(row_id, "last_seen", self.display_last_seen(cmdr_id, history_inst.seen_data[cmdr_id]))
-        
-            history_inst.save_seen_commanders()
-        
-            sort_field = config.get_config("sort_field", "last_seen")
-            sort_asc = config.get_config("sort_asc", False)
-            self.sort_rows(sort_field, sort_asc)
-        
+            self.save_commanders([(cmdr_id, name_var.get(), sound_var.get().lower())])
             popup.destroy()
   
         options = []
-        if is_unknown_name(info.get("name")):
+        if unnamed:
             try:
                 options = history_inst.candidate_names(cmdr_id)
             except Exception:
                 options = []
         if options:
-            # Names seen with this commander. One click fills the name box.
+            # Names seen with this commander. One click saves.
             tk.Label(popup, text=tl("Could be:")).grid(row=2, column=0, padx=5, pady=5, sticky="nw")
             picks = tk.Frame(popup)
             picks.grid(row=2, column=1, columnspan=2, padx=5, pady=5, sticky="w")
@@ -2285,9 +2329,12 @@ class SeenCommandersGUI:
                 tk.Button(
                     picks,
                     text=option,
-                    command=lambda value=option: (name_var.set(value), name_entry.focus_set()),
+                    command=lambda value=option: (name_var.set(value), save_popup_changes()),
                 ).grid(row=index // 2, column=index % 2, padx=2, pady=2, sticky="w")
-        tk.Button(popup, text=tl("Save"), command=save_popup_changes).grid(row=3, column=0, columnspan=2, pady=10)
+        theming.set_role(
+            tk.Button(popup, text=tl("Save"), width=10, command=save_popup_changes), "primary",
+        ).grid(row=3, column=0, columnspan=3, padx=5, pady=(10, 4), sticky="e")
+        popup.configure(padx=8, pady=8)
     
         def open_sound_menu(_event=None):
             try:
@@ -2297,6 +2344,11 @@ class SeenCommandersGUI:
                 pass
 
         def on_name_enter(_event):
+            typed = name_var.get().strip()
+            if unnamed and typed and not is_unknown_name(typed):
+                # Naming someone new: Enter saves. The sound can be set first or later.
+                save_popup_changes()
+                return "break"
             combo.focus_set()
             open_sound_menu()
             return "break"
@@ -2348,8 +2400,8 @@ class SeenCommandersGUI:
                     
             style = ttk.Style(parent)
             default_font = tkFont.nametofont("TkDefaultFont")
-            row_height = default_font.metrics("linespace") + 4
-            style.configure("Treeview", rowheight=row_height)
+            row_height = default_font.metrics("linespace") + 7
+            style.configure("Beep.Treeview", rowheight=row_height)
     
             self.tree = ttk.Treeview(parent, columns=SEEN_COLUMNS, show="", style="Beep.Treeview")
             self.tree.grid(row=1, column=0, columnspan=3, sticky="nsew")
@@ -2365,8 +2417,9 @@ class SeenCommandersGUI:
                 _lbl = tk.Label(
                     self.header_frame,
                     text=tl(_label),
-                    anchor="w",
+                    anchor="e" if _col in NUMBER_COLUMNS else "w",
                     cursor="hand2",
+                    font=self._bold_font(),
                     bd=0,
                     highlightthickness=0,
                     padx=0,
@@ -2375,6 +2428,8 @@ class SeenCommandersGUI:
                 _lbl.bind("<Button-3>", self._popup_column_menu)
                 _lbl.bind("<Control-Button-1>", self._popup_column_menu)
                 self.header_labels[_col] = _lbl
+            self._header_rule = theming.set_role(tk.Frame(self.header_frame, height=1), "rule")
+            self._header_rule.place(relx=0, rely=1.0, y=-1, relwidth=1.0, height=1)
             for _col in ("sound", "seen_count", "kills", "last_seen"):
                 _handle = HeaderDivider(self.header_frame)
                 self._bind_divider(_handle, _col)
@@ -2382,8 +2437,8 @@ class SeenCommandersGUI:
 
             self.tree.column("name", anchor="w")
             self.tree.column("sound", anchor="w")
-            self.tree.column("seen_count", anchor="w")
-            self.tree.column("kills", anchor="w")
+            self.tree.column("seen_count", anchor="e")
+            self.tree.column("kills", anchor="e")
             self.tree.column("last_seen", anchor="w")
 
             for _col in SEEN_COLUMNS:
@@ -2486,7 +2541,11 @@ class SeenCommandersGUI:
                     label.place_forget()
                 else:
                     inset = min(6, max(0, width // 6))
-                    label.place(x=x + inset, y=0, width=max(1, width - inset), height=height)
+                    if col in NUMBER_COLUMNS:
+                        # Ends where the numbers below it end.
+                        label.place(x=x + inset, y=0, width=max(1, width - inset - CELL_PAD), height=height - 1)
+                    else:
+                        label.place(x=x + inset, y=0, width=max(1, width - inset), height=height - 1)
             handle = self.header_handles.get(col)
             if handle and handle.winfo_exists() and index > 0 and width > 0:
                 grip = getattr(handle, "grip_width", DIVIDER_HIT)
@@ -2495,7 +2554,7 @@ class SeenCommandersGUI:
                 hx = x - grip // 2
                 if limit > 1:
                     hx = min(max(0, hx), max(0, limit - grip))
-                handle.place(x=hx, y=0, width=grip, height=height)
+                handle.place(x=hx, y=0, width=grip, height=height - 1)
                 tk.Misc.lift(handle)
             x += width
         for col, label in self.header_labels.items():
@@ -2572,26 +2631,31 @@ class SeenCommandersGUI:
 
     def apply_edmc_theme_to_window(self, parent):
         palette = self._edmc_palette()
-        if not palette.get("background") and not palette.get("foreground"):
-            return
-        background = palette.get("background")
-        foreground = palette.get("foreground")
+        background = palette["background"]
+        foreground = palette["foreground"]
         try:
             parent.configure(background=background)
         except Exception:
             pass
-        selected_bg, selected_fg = selection_colors(background, foreground)
         style = ttk.Style(parent)
-        style.configure("Beep.Treeview", background=background, fieldbackground=background, foreground=foreground)
+        style.configure(
+            "Beep.Treeview", background=background, fieldbackground=background, foreground=foreground,
+            borderwidth=0, relief="flat",
+        )
+        # The rows only. The default layout draws its own box around them.
+        style.layout("Beep.Treeview", [("Treeview.treearea", {"sticky": "nswe"})])
+        style.configure("Beep.Treeview.Cell", padding=(CELL_LEFT - TK_CELL_PAD, 0, CELL_PAD - TK_CELL_PAD, 0))
         style.map(
             "Beep.Treeview",
-            background=[("selected", selected_bg)],
-            foreground=[("selected", selected_fg)],
+            background=[("selected", palette["selection"])],
+            foreground=[("selected", foreground)],
         )
-        style.configure("Beep.Treeview.Heading", background=background, foreground=foreground)
         if getattr(self, "tree", None) and self.tree.winfo_exists():
             try:
                 self.tree.configure(style="Beep.Treeview")
+                self.tree.tag_configure(
+                    "here", foreground=palette["highlight"], background=palette["here"], font=self._bold_font(),
+                )
             except Exception:
                 pass
         self.apply_edmc_theme(parent)
@@ -2738,21 +2802,50 @@ class SeenCommandersGUI:
             pass
 
     def _edmc_palette(self):
-        palette = {
-            "background": None,
-            "foreground": None,
-            "activebackground": None,
-            "activeforeground": None,
-            "disabledforeground": None,
-        }
-        theme_obj = getattr(edmc_theme, "theme", None) if edmc_theme is not None else None
-        current = getattr(theme_obj, "current", None)
-        if isinstance(current, dict):
-            for key in palette:
-                value = current.get(key)
-                if value:
-                    palette[key] = value
-        return palette
+        """EDMC's theme colours, resolved by whichever plugin window is open."""
+        for name in ("window", "options_popup", "plugin_parent", "parent"):
+            widget = getattr(self, name, None)
+            try:
+                if widget is not None and widget.winfo_exists():
+                    return theming.palette(widget)
+            except tk.TclError:
+                continue
+        return theming.palette(tk._get_default_root())
+
+    def _bold_font(self):
+        font = getattr(self, "_bold", None)
+        base = tkFont.nametofont("TkDefaultFont")
+        look = (str(base), base.cget("family"), base.cget("size"), base._tk)
+        if font is None or self._bold_look != look:
+            font = base.copy()
+            font.configure(weight="bold")
+            self._bold, self._bold_look = font, look
+        return font
+
+    def retheme(self):
+        """Recolour what is open. EDMC's theme can change while it runs."""
+        self._theme_seen = theming.edmc_colors()
+        for name, apply in (
+            ("window", self.apply_edmc_theme_to_window),
+            ("options_popup", self.apply_edmc_theme),
+            ("_edit_popup", self.apply_edmc_theme),
+        ):
+            widget = getattr(self, name, None)
+            try:
+                if widget is not None and widget.winfo_exists():
+                    apply(widget)
+            except tk.TclError:
+                continue
+
+    def note_prefs_changed(self):
+        """EDMC may switch its theme just after it tells plugins."""
+        self.retheme()
+        host = getattr(self, "plugin_parent", None)
+        try:
+            if host is not None and host.winfo_exists():
+                lifetime.note_after(host, host.after(500, self.retheme))
+        except tk.TclError:
+            pass
 
     def _walk_widgets(self, widget):
         yield widget
@@ -2784,12 +2877,34 @@ class SeenCommandersGUI:
                 opts["selectbackground"] = palette["activebackground"]
             if palette.get("activeforeground"):
                 opts["selectforeground"] = palette["activeforeground"]
+            opts.update(relief="flat", bd=0, highlightthickness=1, highlightcolor=palette["border"], activestyle="none")
+            opts["highlightbackground"] = palette["border"]
             try:
                 widget.configure(**opts)
             except Exception:
                 pass
             return
+        role = getattr(widget, "_beep_role", None)
         try:
+            if isinstance(widget, tk.Button):
+                theming.style_button(widget, palette)
+                return
+            if isinstance(widget, tk.Menubutton):
+                theming.style_dropdown(widget, palette, tkFont.nametofont("TkDefaultFont"))
+                return
+            if role == "rule":
+                widget.configure(background=palette["border"])
+                return
+            if role == "slider":
+                widget.configure(
+                    background=palette["foreground"], activebackground=palette["highlight"],
+                    troughcolor=palette["hover"], highlightthickness=0, bd=0, sliderrelief="flat",
+                )
+                return
+            if getattr(widget, "_beep_check_items", None):
+                widget._beep_colors = palette
+                theming.paint_check(widget, getattr(widget, "_beep_checked", False))
+                return
             keys = widget.keys()
         except Exception:
             return
@@ -2817,6 +2932,10 @@ class SeenCommandersGUI:
         if foreground:
             if (is_text or is_scale) and "foreground" in keys:
                 config_dict["foreground"] = foreground
+                if role == "heading":
+                    config_dict["foreground"] = palette["highlight"]
+                elif role == "hint":
+                    config_dict["foreground"] = palette["muted"]
             if (is_text or is_scale) and palette.get("activeforeground") and "activeforeground" in keys:
                 config_dict["activeforeground"] = palette["activeforeground"]
             if (is_text or is_scale) and palette.get("disabledforeground") and "disabledforeground" in keys:
@@ -2824,11 +2943,14 @@ class SeenCommandersGUI:
             if isinstance(widget, tk.LabelFrame) and "foreground" in keys:
                 config_dict["foreground"] = foreground
 
-        if isinstance(widget, (tk.Entry, tk.Spinbox)):
+        if isinstance(widget, tk.Entry):
             if background:
-                config_dict["background"] = background
+                config_dict["background"] = palette["surface"]
+                config_dict["disabledbackground"] = background
+                config_dict["disabledforeground"] = palette["muted"]
+                config_dict.update(relief="flat", bd=3, highlightthickness=1)
                 if "highlightbackground" in keys:
-                    config_dict["highlightbackground"] = background
+                    config_dict["highlightbackground"] = palette["border"]
                 if "highlightcolor" in keys:
                     config_dict["highlightcolor"] = foreground or background
                 if "insertbackground" in keys:
@@ -2839,37 +2961,6 @@ class SeenCommandersGUI:
                 config_dict["selectbackground"] = palette.get("activebackground") or background
             if "selectforeground" in keys:
                 config_dict["selectforeground"] = palette.get("activeforeground") or foreground
-
-        if isinstance(widget, tk.Menubutton):
-            try:
-                menu = widget["menu"]
-                menu_keys = menu.keys()
-                if background and "background" in menu_keys:
-                    menu.configure(background=background)
-                    if "activebackground" in menu_keys and palette.get("activebackground"):
-                        menu.configure(activebackground=palette["activebackground"])
-                if foreground and "foreground" in menu_keys:
-                    menu.configure(foreground=foreground)
-                    if "activeforeground" in menu_keys and palette.get("activeforeground"):
-                        menu.configure(activeforeground=palette["activeforeground"])
-                if "bd" in menu_keys:
-                    menu.configure(bd=0)
-                if "activeborderwidth" in menu_keys:
-                    menu.configure(activeborderwidth=0)
-            except Exception:
-                pass
-
-        check_items = getattr(widget, "_beep_check_items", None)
-        if isinstance(widget, tk.Canvas) and check_items:
-            try:
-                box_id, tick_id = check_items
-                if foreground:
-                    widget.itemconfigure(box_id, outline=foreground)
-                    widget.itemconfigure(tick_id, fill=foreground)
-                if background:
-                    widget.itemconfigure(box_id, fill=background)
-            except Exception:
-                pass
 
         if config_dict:
             try:
@@ -2918,17 +3009,6 @@ class SeenCommandersGUI:
 
     def apply_edmc_theme(self, popup):
         palette = self._edmc_palette()
-        if not getattr(self, "_palette_logged", False):
-            # TEMPORARY: confirms the palette keys EDMC supplies. Remove after checking the log.
-            self._palette_logged = True
-            current = getattr(getattr(edmc_theme, "theme", None), "current", None)
-            log.info(
-                "TEMP palette from EDMC: %s (EDMC theme keys: %s)",
-                palette,
-                sorted(current) if isinstance(current, dict) else current,
-            )
-        if not palette.get("background") and not palette.get("foreground"):
-            return
         for widget in self._walk_widgets(popup):
             self._theme_widget(widget, palette)
         self._theme_titlebar(popup)
@@ -2947,7 +3027,7 @@ class SeenCommandersGUI:
             hwnd = user32.GetAncestor(handle, 2)
             if not hwnd:
                 hwnd = handle
-            dark = ctypes.c_int(1)
+            dark = ctypes.c_int(1 if theming.is_dark(self._edmc_palette()["background"]) else 0)
             ctypes.windll.dwmapi.DwmSetWindowAttribute(hwnd, 20, ctypes.byref(dark), ctypes.sizeof(dark))
             palette = self._edmc_palette()
             background = palette.get("background")
@@ -2998,6 +3078,26 @@ class SeenCommandersGUI:
         if isinstance(value, str) and value:
             return value
         return default
+
+    @staticmethod
+    def _sound_text(sound):
+        return str(sound).capitalize()
+
+    @staticmethod
+    def _kills_text(kills):
+        return str(kills or 0)
+
+    def _mark_here_rows(self, present):
+        """Give the rows of commanders here now the highlight colour."""
+        shown = getattr(self, "_here_rows", frozenset())
+        if present != shown:
+            self._content_dirty = True
+        for cmdr_id in present ^ shown:
+            item = self.tree_items.get(cmdr_id)
+            if item:
+                self.tree.item(item, tags=("here",) if cmdr_id in present else ())
+                self._set_name_cell(item, self._name_cell(item))
+        self._here_rows = present
 
     def _sound_key(self, info):
         """A sound name the row can store. A bad value must not abort the list."""
@@ -3071,17 +3171,19 @@ class SeenCommandersGUI:
         except (TypeError, ValueError):
             kills = 0
         self.seen_count_vars.setdefault(cmdr_id, tk.StringVar(value=str(seen)))
-        self.kills_vars.setdefault(cmdr_id, tk.StringVar(value=str(kills)))
+        self.kills_vars.setdefault(cmdr_id, tk.StringVar(value=self._kills_text(kills)))
 
     def _insert_tree_row(self, cmdr_id):
         values = (
             self.name_vars[cmdr_id].get(),
-            self.sound_vars[cmdr_id].get().capitalize(),
+            self._sound_text(self.sound_vars[cmdr_id].get()),
             self.seen_count_vars[cmdr_id].get(),
             self.kills_vars[cmdr_id].get(),
             self.last_seen_vars[cmdr_id].get(),
         )
-        item = self.tree.insert("", "end", values=values)
+        here = cmdr_id in getattr(self, "_here_rows", ())
+        item = self.tree.insert("", "end", values=values, tags=("here",) if here else ())
+        self._set_name_cell(item, values[0])
         self.tree_items[cmdr_id] = item
         self.widgets[cmdr_id] = {}
         self._remember_cells(cmdr_id, values)
@@ -3170,21 +3272,21 @@ class SeenCommandersGUI:
             except (TypeError, ValueError):
                 kills = 0
             self.seen_count_vars[cmdr_id_str].set(str(seen))
-            self.kills_vars[cmdr_id_str].set(str(kills))
+            self.kills_vars[cmdr_id_str].set(self._kills_text(kills))
 
             item_id = self.tree_items.get(cmdr_id_str)
             if tree_alive:
                 if item_id:
                     values = (
                         self.name_vars[cmdr_id_str].get(),
-                        self.sound_vars[cmdr_id_str].get().capitalize(),
+                        self._sound_text(self.sound_vars[cmdr_id_str].get()),
                         str(seen),
-                        str(kills),
+                        self._kills_text(kills),
                         self.last_seen_vars[cmdr_id_str].get(),
                     )
                     prev = (getattr(self, "_cell_snapshot", {}) or {}).get(cmdr_id_str)
                     if prev != values:
-                        self.tree.set(item_id, "name", values[0])
+                        self._set_name_cell(item_id, values[0])
                         self.tree.set(item_id, "sound", values[1])
                         self.tree.set(item_id, "seen_count", values[2])
                         self.tree.set(item_id, "kills", values[3])
@@ -3209,6 +3311,8 @@ class SeenCommandersGUI:
     def _refresh_header_text(self, sort_field, sort_asc):
         """Mark the sorted column with an arrow: up for ascending, down for descending."""
         labels = getattr(self, "header_labels", None) or {}
+        moved = self._sorted_column() != sort_field
+        self._arrow_col = sort_field
         names = {col: tl(label) for col, label in COLUMN_LABELS}
         for col, label in labels.items():
             text = names.get(col, col)
@@ -3219,6 +3323,9 @@ class SeenCommandersGUI:
                     label.configure(text=text)
             except Exception:
                 pass
+        if moved:
+            self._content_dirty = True
+            self._fit_columns()
 
     def sort_rows(self, sort_field, sort_asc):
         self._refresh_header_text(sort_field, sort_asc)
@@ -3275,8 +3382,8 @@ class SeenCommandersGUI:
                 continue
             try:
                 text = self._shown_name(cmdr_id, data)
-                if self.tree.set(item_id, "name") != text:
-                    self.tree.set(item_id, "name", text)
+                if self._name_cell(item_id) != text:
+                    self._set_name_cell(item_id, text)
                     var = self.name_vars.get(cmdr_id)
                     if var is not None:
                         var.set(text)
@@ -3294,7 +3401,8 @@ class SeenCommandersGUI:
                 options = []
             if options:
                 shown = " / ".join(options[:4]) + (" / …" if len(options) > 4 else "")
-                return "%s (%s)" % (name, tl("could be {NAMES}").format(NAMES=shown))
+                # Names first: a narrow column used to cut them off.
+                return "%s: %s" % (name, shown)
             return name
         try:
             shared = history_inst.shared_name_ids()
@@ -3334,8 +3442,8 @@ class SeenCommandersGUI:
                 if var is not None:
                     var.set(marked)
                 try:
-                    if self.tree.set(item_id, "name") != marked:
-                        self.tree.set(item_id, "name", marked)
+                    if self._name_cell(item_id) != marked:
+                        self._set_name_cell(item_id, marked)
                 except Exception:
                     continue
         for cmdr_id in here:
@@ -3350,8 +3458,8 @@ class SeenCommandersGUI:
                 name = self._shown_name(str(cmdr_id), info)
                 if self.tree.set(item_id, "last_seen") != label:
                     self.tree.set(item_id, "last_seen", label)
-                if self.tree.set(item_id, "name") != name:
-                    self.tree.set(item_id, "name", name)
+                if self._name_cell(item_id) != name:
+                    self._set_name_cell(item_id, name)
             except Exception:
                 continue
 
@@ -3375,7 +3483,7 @@ class SeenCommandersGUI:
             try:
                 new_time = self.display_last_seen(cmdr_id, data)
                 new_count = str(data.get("seen_count", 0))
-                new_kills = str(data.get("kills", 0))
+                new_kills = self._kills_text(data.get("kills", 0))
             except Exception:
                 continue
             prev = snapshot.get(cmdr_id)
@@ -3420,6 +3528,10 @@ class SeenCommandersGUI:
             # appear right away. The full pass over every row stays on the slow timer.
             present = frozenset(cid for cid in history_inst.seen_data if history_inst.is_shown_present(cid))
             now = time.monotonic()
+            if theming.edmc_colors() != getattr(self, "_theme_seen", None):
+                self.retheme()
+            if self._tree_alive():
+                self._mark_here_rows(present)
             self._refresh_now_rows()
             if present != getattr(self, "_sorted_present", None) or now - getattr(self, "_last_full_refresh", 0.0) >= self.refresh_interval / 1000:
                 self._last_full_refresh = now
@@ -3600,7 +3712,7 @@ class SeenCommandersGUI:
             justify="left",
             wraplength=420,
         ).pack(padx=16, pady=(14, 8), anchor="w")
-        tk.Button(popup, text=tl("OK"), command=popup.destroy).pack(pady=(0, 14))
+        theming.set_role(tk.Button(popup, text=tl("OK"), width=8, command=popup.destroy), "primary").pack(pady=(0, 14))
         popup.update_idletasks()
         try:
             popup.geometry("+%s+%s" % (host.winfo_rootx() + 80, host.winfo_rooty() + 80))
@@ -3691,12 +3803,12 @@ class SeenCommandersGUI:
             box_canvas.pack(side="left")
             label = tk.Label(holder, text=tl("{OLD} → {NEW}").format(OLD=old_name, NEW=new_name), anchor="w")
             label.pack(side="left", padx=(8, 0), fill="x", expand=True)
-            box = box_canvas.create_rectangle(2, 2, size - 2, size - 2, width=2, outline="#13ec39")
+            box = box_canvas.create_rectangle(2, 2, size - 2, size - 2, width=2)
             tick = box_canvas.create_line(
                 size * 0.26, size * 0.52,
                 size * 0.44, size * 0.72,
                 size * 0.76, size * 0.28,
-                width=2, capstyle="round", joinstyle="round", fill="#13ec39",
+                width=2, capstyle="round", joinstyle="round",
             )
             box_canvas._beep_check_items = (box, tick)
             row = {
@@ -3709,7 +3821,7 @@ class SeenCommandersGUI:
             }
 
             def redraw():
-                box_canvas.itemconfigure(tick, state=("normal" if var.get() else "hidden"))
+                theming.paint_check(box_canvas, var.get())
 
             def toggle(_event=None):
                 if not row["enabled"]:
@@ -3834,7 +3946,7 @@ class SeenCommandersGUI:
                     pass
                 show_success()
 
-            tk.Button(final_buttons, text=tl("Confirm"), command=accept).pack(side="right")
+            theming.set_role(tk.Button(final_buttons, text=tl("Confirm"), command=accept), "primary").pack(side="right")
             tk.Button(final_buttons, text=tl("Go Back"), command=final.destroy).pack(side="right", padx=(0, 8))
             final.update_idletasks()
             final.geometry("+%s+%s" % (window.winfo_rootx() + 60, window.winfo_rooty() + 60))
@@ -3846,7 +3958,7 @@ class SeenCommandersGUI:
         buttons = tk.Frame(window)
         tk.Button(buttons, text=tl("Verify all"), command=lambda: set_verified(True)).pack(side="left")
         tk.Button(buttons, text=tl("Clear"), command=lambda: set_verified(False)).pack(side="left", padx=(8, 0))
-        tk.Button(buttons, text=tl("Continue"), command=open_final_confirmation).pack(side="right")
+        theming.set_role(tk.Button(buttons, text=tl("Continue"), command=open_final_confirmation), "primary").pack(side="right")
         tk.Button(buttons, text=tl("Close"), command=window.destroy).pack(side="right", padx=(0, 8))
 
         # Pack the fixed rows before the expanding list so the buttons stay visible.
@@ -3981,7 +4093,7 @@ class SeenCommandersGUI:
 
             threading.Thread(target=work, daemon=True).start()
 
-        confirm_holder["button"] = tk.Button(buttons, text=tl("Confirm"), command=confirm)
+        confirm_holder["button"] = theming.set_role(tk.Button(buttons, text=tl("Confirm"), command=confirm), "primary")
         confirm_holder["button"].pack(side="right")
         tk.Button(buttons, text=tl("Go Back"), command=go_back).pack(side="right", padx=(0, 8))
 
@@ -4020,9 +4132,10 @@ class SeenCommandersGUI:
         label.grid(row=0, column=1, sticky="w", padx=(8, 0))
         self._follow_width(frame, label, 56)
 
-        # Tk's own label colours until _theme_widget() applies EDMC's palette.
-        ink = _tk_default(label, "foreground")
-        paper = _tk_default(label, "background")
+        # The label's own colours until _theme_widget() applies EDMC's palette.
+        # EDMC's Settings page shows these too, and stays unthemed.
+        ink = label.cget("foreground")
+        paper = label.cget("background")
         box = canvas.create_rectangle(3, 3, size - 3, size - 3, width=2,
                                       outline=ink, fill=paper)
         tick = canvas.create_line(
@@ -4034,7 +4147,7 @@ class SeenCommandersGUI:
         canvas._beep_check_items = (box, tick)
 
         def redraw():
-            canvas.itemconfigure(tick, state=("normal" if bool(var.get()) else "hidden"))
+            theming.paint_check(canvas, var.get())
 
         def toggle(_event=None):
             var.set(not bool(var.get()))
@@ -4052,8 +4165,14 @@ class SeenCommandersGUI:
     def add_slider(self, frame, row, label, var, *, attr=None, from_=0, to=100, command=None):
         label = tk.Label(frame, text=label, justify="left", anchor="w", wraplength=220)
         label.grid(row=row, column=0, padx=5, pady=5, sticky="w")
-        slider = tk.Scale(frame, from_=from_, to=to, orient=tk.HORIZONTAL, variable=var)
-        slider.grid(row=row, column=1, padx=5, pady=5, sticky="we")
+        holder = tk.Frame(frame)
+        holder.grid(row=row, column=1, padx=5, pady=5, sticky="w")
+        tk.Label(holder, textvariable=var, width=4, anchor="e").pack(side="left", padx=(0, 8))
+        slider = theming.set_role(tk.Scale(
+            holder, from_=from_, to=to, orient=tk.HORIZONTAL, variable=var,
+            showvalue=False, length=300, width=12, sliderlength=16,
+        ), "slider")
+        slider.pack(side="left")
 
         def on_change(*_):
             value = var.get()
@@ -4073,20 +4192,22 @@ class SeenCommandersGUI:
 
 
     def add_section(self, frame, row, text):
-        label = tk.Label(frame, text=text, anchor="w", justify="left")
-        self._follow_width(frame, label, 16)
-        top = 2 if row == 0 else 14
-        label.grid(row=row, column=0, columnspan=2, padx=5, pady=(top, 2), sticky="w")
+        holder = tk.Frame(frame)
+        holder.grid(row=row, column=0, columnspan=2, padx=5, pady=(6 if row == 0 else 20, 4), sticky="ew")
+        label = tk.Label(holder, text=text, anchor="w", justify="left", font=self._bold_font())
+        theming.set_role(label, "heading").pack(side="left")
+        theming.set_role(tk.Frame(holder, height=1), "rule").pack(side="left", fill="x", expand=True, padx=(10, 8))
         return row + 1
 
-    def add_hint(self, frame, row, text, gap=0):
-        label = tk.Label(frame, text=text, anchor="w", justify="left")
-        label.grid(row=row, column=0, columnspan=2, padx=(28, 8), pady=(gap, 4), sticky="ew")
+    def add_hint(self, frame, row, text, gap=0, indent=35):
+        """Small print. The default indent lines up with a tick box's text."""
+        label = theming.set_role(tk.Label(frame, text=text, anchor="w", justify="left"), "hint")
+        label.grid(row=row, column=0, columnspan=2, padx=(indent, 8), pady=(gap, 4), sticky="ew")
 
         def update_wrap(event):
             width = event.width
             if width > 80:
-                label.configure(wraplength=max(120, width - 36))
+                label.configure(wraplength=max(120, width - indent - 8))
 
         frame.bind("<Configure>", update_wrap, add="+")
         return row + 1
@@ -4208,7 +4329,7 @@ class SeenCommandersGUI:
 
         buttons = tk.Frame(dialog)
         buttons.pack(fill="x", padx=12, pady=12)
-        tk.Button(buttons, text=tl("Restore"), command=do_restore).pack(side="right")
+        theming.set_role(tk.Button(buttons, text=tl("Restore"), command=do_restore), "primary").pack(side="right")
         tk.Button(buttons, text=tl("Cancel"), command=dialog.destroy).pack(side="right", padx=(0, 8))
 
         self.apply_edmc_theme(dialog)
@@ -4300,7 +4421,7 @@ class SeenCommandersGUI:
         buttons = tk.Frame(dialog)
         buttons.pack(fill="x", padx=12, pady=12)
         if will_write:
-            tk.Button(buttons, text=tl("Import"), command=do_import).pack(side="right")
+            theming.set_role(tk.Button(buttons, text=tl("Import"), command=do_import), "primary").pack(side="right")
         tk.Button(buttons, text=tl("Cancel"), command=dialog.destroy).pack(side="right", padx=(0, 8))
 
         self.apply_edmc_theme(dialog)
@@ -4386,13 +4507,13 @@ class SeenCommandersGUI:
             tk.IntVar(value=config.get_config("sounds", 1)),
             from_=1, to=10, attr="sounds",
         )
-        row = self.add_hint(frame, row, tl("Plays each commander 200 ms apart."))
+        row = self.add_hint(frame, row, tl("Plays each commander 200 ms apart."), indent=5)
         row = self._button_row(frame, row, [
             (tl("Open sounds folder"), self.open_sounds_folder),
             (tl("Play"), lambda: beep_inst.play_sound(sound_inst.neutral)),
             (tl("Reload sounds"), sound_inst.reload),
         ])
-        row = self.add_hint(frame, row, tl("WAV or MP3. A file with the same name in the sounds folder replaces a default."))
+        row = self.add_hint(frame, row, tl("WAV or MP3. A file with the same name in the sounds folder replaces a default."), indent=5)
 
         row = self.add_section(frame, row, tl("Alerts"))
         row = self.add_checkbox(
@@ -4411,18 +4532,12 @@ class SeenCommandersGUI:
             attr="overlay_announce",
         )
         row = self.add_checkbox(
-            frame, row, tl("Show interdiction cooldown timer"),
+            frame, row, tl("Show interdiction cooldown in Modern Overlay"),
             tk.BooleanVar(value=bool(config.get_config("cooldown_timer", True))),
             attr="cooldown_timer",
             callback=self._on_cooldown_toggle,
         )
-        row = self.add_checkbox(
-            frame, row, tl("Show cooldown in Modern Overlay"),
-            tk.BooleanVar(value=bool(config.get_config("cooldown_overlay", True))),
-            attr="cooldown_overlay",
-            callback=self._on_cooldown_overlay_toggle,
-        )
-        row = self.add_hint(frame, row, tl("Starts when the interdiction target drops into normal space. Killing them clears it."))
+        row = self.add_hint(frame, row, tl("Shows FSD cooldown after an interdiction, then FSD ready when your drive is back."))
         row = self.add_checkbox(
             frame, row, tl("Show PvP kills, deaths and scans in Modern Overlay"),
             tk.BooleanVar(value=bool(config.get_config("pvp_overlay", False))),
@@ -4475,8 +4590,8 @@ class SeenCommandersGUI:
             (tl("Import names..."), lambda: self.import_seen_names(owner())),
             (tl("Update spelling"), lambda: self.confirm_spelling_update(owner())),
         ], gap=(0, 4))
-        row = self.add_hint(frame, row, tl("Import adds names only, after a preview. Unknown entries are skipped and sounds become neutral."))
-        row = self.add_hint(frame, row, tl("Experimental spelling update. Copy seen_commanders.json first. The last confirm saves checked names."))
+        row = self.add_hint(frame, row, tl("Import adds names only, after a preview. Unknown entries are skipped and sounds become neutral."), indent=5)
+        row = self.add_hint(frame, row, tl("Experimental spelling update. Copy seen_commanders.json first. The last confirm saves checked names."), indent=5)
 
         row = self.add_section(frame, row, tl("Debugging"))
         row = self.add_checkbox(
@@ -4539,7 +4654,7 @@ class SeenCommandersGUI:
         ]
         help_row = 0
         for text in help_lines:
-            help_row = self.add_hint(help_frame, help_row, text)
+            help_row = self.add_hint(help_frame, help_row, text, indent=5)
 
         def _on_mousewheel(event):
             num = getattr(event, "num", None)

@@ -11,6 +11,7 @@ Run from the repository root:
 import datetime
 import unittest
 
+from test_name_candidates import later
 from test_scenarios import add_row, epoch, fresh_history, location, present
 
 SC = datetime.datetime(2026, 12, 8, 5, 39, 2)
@@ -68,6 +69,8 @@ class InterdictionNaming(unittest.TestCase):
         self.decide()
         self.assertEqual(self.name("8877626"), "KAURIK")
         self.assertTrue(present("8877626"))
+        with later():
+            self.h._note_candidates_tick()
         self.assertEqual(self.name("5630284"), "ghost122")
 
     def test_target_named_while_still_in_the_instance_does_not_beep(self):

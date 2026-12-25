@@ -286,14 +286,6 @@ class InterdictionCooldown(unittest.TestCase):
         feed(h, ["4760318"], datetime.datetime(2026, 11, 19, 1, 0))
         self.assertEqual(h.sent, [["4760318"], ["4760318"]])
 
-    def test_history_absence_reports_a_departed_target(self):
-        h = fresh_history()
-        departed = []
-        h.subscribe_cooldown_left(departed.append)
-        h._history_listed = {"501", "502"}
-        h._track_history_absence([{"CommanderID": 502}])
-        self.assertEqual(departed, ["501"])
-
     def test_incoming_interdiction_does_not_start_the_timer(self):
         h = fresh_history()
         add_row(h, "501", "Target")

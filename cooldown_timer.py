@@ -6,11 +6,12 @@ game's own Status.json FSD cooldown flag is set. No number is guessed.
 import threading
 import time
 
-from commander_names import name_key
-
 DEFAULT_SECONDS = 60.0
 # Status.json Flags bit 18: the game's own FSD cooldown flag for your ship.
 FSD_COOLDOWN_FLAG = 1 << 18
+# Bit 24: you are in your ship. Off after a death or at the main menu, where the
+# cooldown bit goes out too without the drive being ready.
+IN_SHIP_FLAG = 1 << 24
 # A status edge only counts as an interdiction cooldown when a fresh event set
 # the context. Ordinary supercruise exits also set the FSD cooldown bit.
 CONTEXT_MAX_AGE_SECONDS = 15.0
@@ -76,16 +77,21 @@ def start(target_name=None, target_id=None, seconds=DEFAULT_SECONDS, now=None):
         _target_id = str(target_id) if target_id is not None else None
 
 
+def in_ship(flags) -> bool:
+    return bool(int(flags or 0) & IN_SHIP_FLAG)
+
+
+def elapsed(now=None) -> float:
+    """Seconds since the notice started."""
+    moment = time.monotonic() if now is None else now
+    with _lock:
+        return max(0.0, moment - _started_at)
+
+
 def is_active(now=None):
     moment = time.monotonic() if now is None else now
     with _lock:
         return _active and 0 <= moment - _started_at <= MAX_ACTIVE_SECONDS
-
-
-def is_full_window():
-    """True for a 60 s timer. A late submit clears this one, not the 10 s one."""
-    with _lock:
-        return _seconds > 10.0
 
 
 def stop():
@@ -96,21 +102,3 @@ def stop():
         _target_id = None
         _seconds = 0.0
 
-
-def stop_if_target(name=None, cmdr_id=None):
-    """Stop only when the kill matches the commander the timer is tracking."""
-    global _target_name, _target_id, _seconds, _active
-    with _lock:
-        if not _active:
-            return False
-        if cmdr_id is not None and _target_id is not None and str(cmdr_id) == str(_target_id):
-            _target_name = _target_id = None
-            _seconds = 0.0
-            _active = False
-            return True
-        if name and _target_name and name_key(name) == name_key(_target_name):
-            _target_name = _target_id = None
-            _seconds = 0.0
-            _active = False
-            return True
-        return False

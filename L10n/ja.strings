@@ -158,9 +158,8 @@
 "CMDR {NAME} not known to Bot" = "CMDR {NAME} not known to Bot";
 "CMDR {NAME} @ {KILLS} K / {DEATHS} D{COMBAT}" = "CMDR {NAME} @ {KILLS} K / {DEATHS} D{COMBAT}";
 " <COMBAT LOGGER>" = " <COMBAT LOGGER>";
-"Show interdiction cooldown timer" = "Show interdiction cooldown timer";
-"Show cooldown in Modern Overlay" = "Show cooldown in Modern Overlay";
-"Starts when the interdiction target drops into normal space. Killing them clears it." = "Starts when the interdiction target drops into normal space. Killing them clears it.";
+"Show interdiction cooldown in Modern Overlay" = "Show interdiction cooldown in Modern Overlay";
+"Shows FSD cooldown after an interdiction, then FSD ready when your drive is back." = "Shows FSD cooldown after an interdiction, then FSD ready when your drive is back.";
 
 /* Hide help */
 "Hide help" = "ヘルプを隠す";
@@ -510,3 +509,48 @@
 
 /* Could be: */
 "Could be:" = "候補:";
+
+/* That was {NAME} */
+"That was {NAME}" = "先ほどのCMDRは {NAME}";
+
+/* GANKER */
+"GANKER" = "GANKER";
+
+/* FOE */
+"FOE" = "敵";
+
+/* FRIEND */
+"FRIEND" = "味方";
+
+/* seen {COUNT}x */
+"seen {COUNT}x" = "遭遇 {COUNT}回";
+
+/* killed {COUNT}x */
+"killed {COUNT}x" = "撃破 {COUNT}回";
+
+/* Name commanders */
+"Name commanders" = "CMDRに名前を付ける";
+
+/* Here now */
+"Here now" = "現在ここにいる";
+
+/* Met just now */
+"Met just now" = "たった今遭遇";
+
+/* Met {COUNT} min ago */
+"Met {COUNT} min ago" = "{COUNT}分前に遭遇";
+
+/* Met over an hour ago */
+"Met over an hour ago" = "1時間以上前に遭遇";
+
+/* Two rows have the same name. */
+"Two rows have the same name." = "2つの行に同じ名前があります。";
+
+/* This is {NAME} */
+"This is {NAME}" = "これは {NAME}";
+
+/* Name everyone here... */
+"Name everyone here..." = "ここにいる全員に名前を付ける...";
+
+/* FSD ready */
+"FSD ready" = "FSD準備完了";

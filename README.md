@@ -27,10 +27,44 @@ Plays a sound when commanders appear around you in Elite Dangerous. Optional sta
 - **Hide during DSS/FSS** (on by default): the pop-out hides while you use the surface scanner or FSS, then returns to the same place without taking focus. Turn it off in Options if you want the list to stay up
 - Hide from mouse (Windows): click-through while on foot, with Auto / Hidden / Shown
 - Modern Overlay connection announcements and optional leave beeps
-- Interdiction cooldown timer and optional PvP overlay / whois lookup
+- FSD cooldown notice after an interdiction, then "FSD ready" when your drive is back
+- Optional PvP overlay / whois lookup
 - Session recording for troubleshooting (chat text is not saved)
 
 ## Changelog
+
+### 1.1.46
+
+**Cooldown notice**
+
+- The overlay shows "FSD cooldown" after an interdiction, then "FSD ready" when the game says your own drive is back
+- Killing the target, or the target jumping away, no longer clears it early
+- The two cooldown options are now one: "Show interdiction cooldown in Modern Overlay". It still needs "Announce arrivals in Modern Overlay" on. If you had either cooldown option off, it stays off
+
+**Overlay announcements**
+
+- Arrivals are labelled and coloured by the sound you gave them: foe red, ganker blue, friend green, anyone else orange
+- They also show how often you have seen and killed that commander
+- When someone announced without a name gets one, the overlay follows up with "That was ..."
+
+**Naming unknown commanders**
+
+- Automatic naming is faster, and can name several unknowns by elimination
+- One window to name several unknown commanders at once, with the possible names listed
+
+**Seen Commanders list and windows**
+
+- Colours come from your EDMC theme and follow it when you change it
+- Commanders here now are bold, in your theme's highlight colour
+- Columns fit their text at any EDMC text size, and names that do not fit end in "…". Saved column widths reset once
+- Narrower Seen and Kills columns leave more room for names
+- Bigger scrollbar handle on long lists
+- The new naming and announcement texts are translated in all 14 languages
+
+**Fixes**
+
+- A failed whois lookup no longer shows as 0 kills / 0 deaths
+- Automatic backups keep the 10 newest plus the first of each day for 14 days, so a busy day no longer pushes out older ones
 
 ### 1.1.41
 

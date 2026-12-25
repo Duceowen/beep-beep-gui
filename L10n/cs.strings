@@ -158,9 +158,8 @@
 "CMDR {NAME} not known to Bot" = "CMDR {NAME} not known to Bot";
 "CMDR {NAME} @ {KILLS} K / {DEATHS} D{COMBAT}" = "CMDR {NAME} @ {KILLS} K / {DEATHS} D{COMBAT}";
 " <COMBAT LOGGER>" = " <COMBAT LOGGER>";
-"Show interdiction cooldown timer" = "Show interdiction cooldown timer";
-"Show cooldown in Modern Overlay" = "Show cooldown in Modern Overlay";
-"Starts when the interdiction target drops into normal space. Killing them clears it." = "Starts when the interdiction target drops into normal space. Killing them clears it.";
+"Show interdiction cooldown in Modern Overlay" = "Show interdiction cooldown in Modern Overlay";
+"Shows FSD cooldown after an interdiction, then FSD ready when your drive is back." = "Shows FSD cooldown after an interdiction, then FSD ready when your drive is back.";
 
 /* Hide help */
 "Hide help" = "Skrýt nápovědu";
@@ -510,3 +509,48 @@
 
 /* Could be: */
 "Could be:" = "Možná:";
+
+/* That was {NAME} */
+"That was {NAME}" = "To byl {NAME}";
+
+/* GANKER */
+"GANKER" = "GANKER";
+
+/* FOE */
+"FOE" = "NEPŘÍTEL";
+
+/* FRIEND */
+"FRIEND" = "PŘÍTEL";
+
+/* seen {COUNT}x */
+"seen {COUNT}x" = "viděn {COUNT}x";
+
+/* killed {COUNT}x */
+"killed {COUNT}x" = "zabit {COUNT}x";
+
+/* Name commanders */
+"Name commanders" = "Pojmenovat velitele";
+
+/* Here now */
+"Here now" = "Právě zde";
+
+/* Met just now */
+"Met just now" = "Setkání právě teď";
+
+/* Met {COUNT} min ago */
+"Met {COUNT} min ago" = "Setkání před {COUNT} min";
+
+/* Met over an hour ago */
+"Met over an hour ago" = "Setkání před více než hodinou";
+
+/* Two rows have the same name. */
+"Two rows have the same name." = "Dva řádky mají stejné jméno.";
+
+/* This is {NAME} */
+"This is {NAME}" = "Toto je {NAME}";
+
+/* Name everyone here... */
+"Name everyone here..." = "Pojmenovat všechny zde...";
+
+/* FSD ready */
+"FSD ready" = "FSD připraven";

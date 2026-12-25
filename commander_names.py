@@ -476,7 +476,15 @@ class _PendingName:
 
 
 class UnknownNameResolver:
-    def __init__(self, window_seconds: float = _WINDOW_SECONDS, settle_seconds: float = _SETTLE_SECONDS):
+    def __init__(
+        self,
+        window_seconds: float = _WINDOW_SECONDS,
+        settle_seconds: float = _SETTLE_SECONDS,
+        roles_only: bool = False,
+    ):
+        # roles_only: name kills and new wing members, and leave names heard
+        # any other way to NameCandidates.
+        self.roles_only = roles_only
         self.window_seconds = window_seconds
         self.settle_seconds = settle_seconds
         self._lock = threading.Lock()
@@ -509,6 +517,8 @@ class UnknownNameResolver:
 
     def link_time(self) -> datetime | None:
         """Journal time for the one pending name that can be matched to a saved visit."""
+        if self.roles_only:
+            return None
         with self._lock:
             stamped = [
                 note.journal_at
@@ -636,6 +646,8 @@ class UnknownNameResolver:
                 self._wing_name = None
                 self._wing_ambiguous = False
 
+        if self.roles_only:
+            return assignments
         if not historical:
             self._mark_newcomers(unknown_ids)
             self._mark_waiting(unknown_ids)

@@ -21,23 +21,10 @@ class CooldownTimer(unittest.TestCase):
         self.assertTrue(cd.is_active(160.0))
         self.assertFalse(cd.is_active(200.0))
 
-    def test_kill_matching_the_target_stops_the_timer(self):
-        cd.start("Target", "501", seconds=60.0, now=100.0)
-        self.assertFalse(cd.stop_if_target("Bystander", "999"))
-        self.assertTrue(cd.is_active(100.0))
-        self.assertTrue(cd.stop_if_target("TARGET", None))
-        self.assertFalse(cd.is_active(100.0))
-
-    def test_kill_matching_the_resolved_id_stops_the_timer(self):
-        cd.start("Target", "501", seconds=60.0, now=100.0)
-        self.assertTrue(cd.stop_if_target(None, "501"))
-        self.assertFalse(cd.is_active(100.0))
-
     def test_stop_clears_everything(self):
         cd.start("Target", "501", seconds=60.0, now=100.0)
         cd.stop()
         self.assertFalse(cd.is_active(100.0))
-        self.assertFalse(cd.is_full_window())
 
     def test_status_edge_requires_a_fresh_event(self):
         self.assertFalse(cd.fresh_context(0.0, False, now=100.0))
@@ -60,13 +47,10 @@ class CooldownTimer(unittest.TestCase):
         self.assertIsNone(cd.note_status_flags(0))
         cd._status_active = False
 
-    def test_full_window_only_for_the_60_second_timer(self):
-        cd.start("Target", "501", seconds=60.0, now=100.0)
-        self.assertTrue(cd.is_full_window())
-        cd.start("Target", "501", seconds=10.0, now=100.0)
-        self.assertFalse(cd.is_full_window())
-        self.assertTrue(cd.stop_if_target(None, "501"))
-        self.assertFalse(cd.is_full_window())
+    def test_in_ship_flag(self):
+        self.assertTrue(cd.in_ship(cd.IN_SHIP_FLAG | cd.FSD_COOLDOWN_FLAG))
+        self.assertFalse(cd.in_ship(0))
+        self.assertFalse(cd.in_ship(None))
 
 
 if __name__ == "__main__":
