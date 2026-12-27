@@ -33,6 +33,12 @@ Plays a sound when commanders appear around you in Elite Dangerous. Optional sta
 
 ## Changelog
 
+### 1.1.47
+
+- Kills now count for commanders whose name was saved with a backtick or curly quote instead of the game's apostrophe (Na`Qan and Na'Qan). Kills already recorded show up after the update
+- The same goes for matching arrivals and naming commanders
+- Checking names against your journals now offers the game's apostrophe
+
 ### 1.1.46
 
 **Cooldown notice**

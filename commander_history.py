@@ -4323,7 +4323,11 @@ class CommanderHistoryManager:
                 data = json.load(handle)
         except (OSError, json.JSONDecodeError):
             return {}
-        return {str(k): int(v) for k, v in data.items()} if isinstance(data, dict) else {}
+        tally: dict[str, int] = {}
+        for name, count in (data.items() if isinstance(data, dict) else ()):
+            key = name_key(str(name))
+            tally[key] = tally.get(key, 0) + int(count)
+        return tally
 
     def _save_kill_tally(self) -> None:
         try:

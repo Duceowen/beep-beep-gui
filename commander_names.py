@@ -39,8 +39,18 @@ def is_unknown_name(name) -> bool:
     return text == "" or text.casefold() == "unknown"
 
 
+# Characters people type for the apostrophe in names such as Na'Qan:
+# backtick, acute accent, curly quotes, modifier apostrophe and prime.
+_APOSTROPHES = str.maketrans(dict.fromkeys("`\u00b4\u2018\u2019\u02bc\u2032", "'"))
+
+
+def straight_quotes(name: str) -> str:
+    return name.translate(_APOSTROPHES)
+
+
 def name_key(name: str) -> str:
-    return name.strip().casefold()
+    """The form names are compared in: any case, and any kind of apostrophe."""
+    return straight_quotes(name.strip()).casefold()
 
 
 _CONFUSABLE = str.maketrans({"0": "o"})
@@ -182,7 +192,11 @@ def plan_spelling_updates(records: dict, spellings: list[tuple[str, str]]) -> li
             # or interdiction carries the capitalization the commander used.
             if rank <= _KIND_RANK["chat"]:
                 continue
-            if case_score(spelling) <= current_score or spelling == current_name:
+            if spelling == current_name:
+                continue
+            # Same key but different characters means a mistyped apostrophe.
+            wrong_quote = spelling.casefold() != current_name.casefold()
+            if case_score(spelling) <= current_score and not wrong_quote:
                 continue
             improvements.setdefault(rank, []).append(spelling)
         lkey = confusable_key(key)
