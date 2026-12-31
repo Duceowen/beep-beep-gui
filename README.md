@@ -33,6 +33,26 @@ Plays a sound when commanders appear around you in Elite Dangerous. Optional sta
 
 ## Changelog
 
+### 1.1.48
+
+**New look**
+
+- The row in the EDMC window has a title, a **Seen Commanders** button, a mute button, and small links for "Hide from mouse" and Options. Clicking the title opens the list too
+- The Seen Commanders list and the Options window have matching headers and headings. Everything still follows your EDMC theme
+
+**Beeps**
+
+- Slow loading screens no longer cause a second beep for the same commander, or beeps for people you are leaving behind
+- Arrivals are judged by the game's own contact times: after dropping from supercruise, after dying, and when someone follows you into supercruise
+- Scanning a commander before the game lists them no longer hides their arrival
+
+**Kills, names and overlay**
+
+- A damaged kill count file is set aside and the last good copy is used, instead of starting again from zero
+- Closing a commander's window without editing the name no longer undoes a name found while it was open
+- Several unnamed arrivals share one overlay line with a count, and PvP kills show the rank's name instead of a number
+- One failed refresh no longer stops the list from updating
+
 ### 1.1.47
 
 - Kills now count for commanders whose name was saved with a backtick or curly quote instead of the game's apostrophe (Na`Qan and Na'Qan). Kills already recorded show up after the update

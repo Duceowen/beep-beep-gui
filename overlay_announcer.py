@@ -275,6 +275,14 @@ def _format_line(entry, named_later: bool = False) -> str:
     return f"{line} - {', '.join(facts)}" if facts else line
 
 
+def _merge_lines(lines) -> list[str]:
+    """Several unnamed arrivals share one line with a count."""
+    counts: dict[str, int] = {}
+    for line in lines:
+        counts[line] = counts.get(line, 0) + 1
+    return [line if count == 1 else f"{line} (x{count})" for line, count in counts.items()]
+
+
 def _batch_color(tags) -> str:
     for tag, color in TAG_COLORS.items():
         if tag in tags:
@@ -428,7 +436,7 @@ def announce_connected(entries, named_later: bool = False) -> None:
 
         # Oldest first, newest last, so the newest line sits at the bottom
         # of the multi-line block.
-        text = "\n".join(item["line"] for item in _active.values())
+        text = "\n".join(_merge_lines(item["line"] for item in _active.values()))
         color = _batch_color({item["tag"] for item in _active.values()})
 
         if not text:
@@ -557,6 +565,20 @@ def ensure_pvp_group() -> None:
     _ensure_pvp_group()
 
 
+_COMBAT_RANKS = (
+    "Harmless", "Mostly Harmless", "Novice", "Competent", "Expert",
+    "Master", "Dangerous", "Deadly", "Elite",
+    "Elite I", "Elite II", "Elite III", "Elite IV", "Elite V",
+)
+
+
+def _rank_name(rank) -> str:
+    """PVPKill gives the rank as a number, Died gives it as text."""
+    if isinstance(rank, int) and not isinstance(rank, bool):
+        return _COMBAT_RANKS[rank] if 0 <= rank < len(_COMBAT_RANKS) else str(rank)
+    return str(rank) if rank is not None else "?"
+
+
 def announce_pvp_kill(kind, name, rank=None, ship=None, system=None) -> None:
     """Show a stacked kill or death banner from journal data only."""
     global _pvp_seq, _pvp_generation, _pvp_timer
@@ -579,7 +601,7 @@ def announce_pvp_kill(kind, name, rank=None, ship=None, system=None) -> None:
     )
     text = tl(template).format(
         NAME=name.strip(),
-        RANK=str(rank) if rank is not None else "?",
+        RANK=_rank_name(rank),
         DETAILS=details,
     ).rstrip(" -")
     text = textwrap.fill(

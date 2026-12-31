@@ -23,7 +23,7 @@ class BeepBeepConfig:
                 with self.lock:
                     self.config.update(data)
                     
-            except (OSError, json.JSONDecodeError, AttributeError):
+            except (OSError, ValueError, TypeError, AttributeError, RecursionError):
                 pass
 
     def save_config(self):

@@ -118,6 +118,20 @@ def on_targeted_for_whois(entry, own_cmdr):
     pvp_whois.request(name, on_whois_result)
 
 
+def player_killers(entry):
+    """(name, rank, ship) for each commander who killed you. Stations and NPCs are left out."""
+    wing = entry.get("Killers")
+    if isinstance(wing, list):
+        found = [(k.get("Name"), k.get("Rank"), k.get("Ship")) for k in wing if isinstance(k, dict)]
+    else:
+        found = [(entry.get("KillerName"), entry.get("KillerRank"), entry.get("KillerShip"))]
+    # The game writes a player killer as "Cmdr NAME" and an NPC without it.
+    return [
+        (name[5:].strip(), rank, ship) for name, rank, ship in found
+        if isinstance(name, str) and name[:5].lower() == "cmdr " and name[5:].strip()
+    ]
+
+
 def plugin_start3(plugin_dir):
     log.info("beep_beep plugin starting (%s)", plugin_dir)
     # EDMC does not replay old journal lines, so take the wing state from the
@@ -187,6 +201,10 @@ def _journal_entry(cmdrname: str, system: str, entry: dict, state: dict) -> None
         # Main menu, load, quit, or Operations lobby (EDMC often sees that as ShutDown):
         # the next history list is a new instance. A same-session EDMC restart stays quiet.
         history_inst.clear_presence(entry.get("timestamp"))
+    if event == "LoadGame":
+        history_inst.note_session_start(entry.get("timestamp"))
+    if event in ("Resurrect", "Resurrected", "LoadGame", "Location", "FSDJump", "SupercruiseEntry", "SupercruiseExit"):
+        history_inst.note_alive(entry.get("timestamp"))
     if event in ("StartJump", "CarrierJump", "Shutdown", "ShutDown"):
         # Connection announcements belong to the system you are leaving.
         clear_connected()
@@ -203,15 +221,8 @@ def _journal_entry(cmdrname: str, system: str, entry: dict, state: dict) -> None
             location.leave_instance(record_departures=False, after_death=True)
             history_inst.forget_instance()
             history_inst.note_instance_reset()
-            killer = entry.get("KillerName") or entry.get("Killer")
-            if isinstance(killer, str) and killer.strip() and not killer.startswith("$"):
-                announce_pvp_kill(
-                    "death",
-                    killer,
-                    entry.get("KillerRank"),
-                    entry.get("KillerShip"),
-                    system,
-                )
+            for killer, rank, ship in player_killers(entry):
+                announce_pvp_kill("death", killer, rank, ship, system)
 
     elif event == "SupercruiseEntry":        
         location.set(1, system)

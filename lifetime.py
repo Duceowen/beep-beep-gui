@@ -79,6 +79,10 @@ class Lifetime:
         """Remember a callback so shutdown can cancel it."""
         if job is not None:
             self._afters.append((widget, job))
+            if len(self._afters) > 400:
+                # Jobs that already ran never leave the list by themselves. The
+                # recent ones are kept: those can still be waiting.
+                del self._afters[:200]
         return job
 
     def session_end(self):

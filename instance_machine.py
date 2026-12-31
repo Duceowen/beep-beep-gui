@@ -34,7 +34,11 @@ from commander_names import confusable_key, is_unknown_name, name_key
 # arrives to force an immediate read.
 HISTORY_POLL_SECONDS = 0.05
 # A jump that never receives FSDJump or SupercruiseEntry must not stage forever.
-PENDING_COMMIT_SECONDS = 5.0
+# SupercruiseEntry comes 5 s after StartJump at best, up to 31 s when the game
+# loads slowly, and EDMC delivers it a second or two later. Giving up before it
+# announces people against the instance you are leaving, and the late entry line
+# then forgets that beep, so the same commander beeps twice.
+PENDING_COMMIT_SECONDS = 45.0
 
 # An outgoing interdiction win or loss uses the 60 s FSD cooldown. The journal
 # does not say whether the target submitted. Incoming Interdicted has an

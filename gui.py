@@ -10,6 +10,7 @@ from beep_beep_config import config
 from commander_names import is_unknown_name
 from commander_history import backup_list_kind, describe_import_plan, history_inst, import_plan_lines, add_alias
 from beep_beep import beep_inst, sound_inst
+import beep_look as look
 import clickthrough
 import theming
 from naming_window import NamingWindow
@@ -355,7 +356,7 @@ class SeenCommandersGUI:
         self._on_foot = False
         self._on_foot_seeded = False
         self._hide_manual = "auto"  # session-only: auto / hidden / shown
-        self._hide_button = None
+        self._plugin_header = None
         self._in_scanner = False
         self._scanner_hidden = False
         self._scanner_geometry = None
@@ -412,45 +413,35 @@ class SeenCommandersGUI:
         lifetime.set_host(parent)
         container = tk.Frame(parent)
 
-        btn_show = tk.Button(
-            container,
-            text=tl("Beep Beep"),
-            command=lambda: self.open(parent)
-        )
-        btn_show.pack(side="left", padx=(5, 0), pady=5)
-        self._show_button = btn_show
-
-        mute_btn = tk.Button(container, width=3)
-        mute_btn.pack(side="left", padx=(4, 5), pady=5)
-
-        hide_btn = tk.Button(container, command=self.cycle_hide_manual)
-        hide_btn.pack(side="left", padx=(0, 5), pady=5)
-        self._hide_button = hide_btn
-        self._update_hide_button()
-
-        options_btn = tk.Button(
-            container,
-            text=tl("Options"),
-            command=self.open_options_popup,
-        )
-        self._options_button = options_btn
-        options_btn.pack(side="right", padx=(5, 5), pady=5)
-
-        def update_mute_button(muted):
-            mute_btn.config(
-                text="🔇" if muted else "🔊",
-                relief="sunken" if muted else "raised"
-            )
-
-        def toggle_mute():
-            new_value = not config.get_config("mute", False)
-            beep_inst.set_muted(new_value)
-            update_mute_button(new_value)
-
-        mute_btn.config(command=toggle_mute)
-        update_mute_button(config.get_config("mute", False))
-
+        header = look.Header(container, tl("Beep Beep"), "beep", on_title=lambda: self.open(parent))
+        header.pack(fill="x", expand=True, padx=2, pady=(3, 2))
+        self._plugin_header = header
+        self._refresh_plugin_header()
         return container
+
+    def _toggle_mute(self):
+        beep_inst.set_muted(not config.get_config("mute", False))
+        self._refresh_plugin_header()
+
+    def _refresh_plugin_header(self):
+        """The main window row: open the list, mute, hide from mouse and Options."""
+        header = getattr(self, "_plugin_header", None)
+        try:
+            if header is None or not header.winfo_exists():
+                return
+            mode = tl(self._HIDE_LABELS.get(self._hide_manual, "Detect"))
+            header.set(
+                title=tl("Beep Beep"),
+                sub=tl("Hide from mouse: {MODE}").format(MODE=mode),
+                sub_action=self.cycle_hide_manual,
+                buttons=(
+                    ("list", tl("Seen Commanders"), lambda: self.open(self.plugin_parent), ""),
+                    ("mute", "muted" if config.get_config("mute", False) else "speaker", self._toggle_mute, ""),
+                ),
+                link=("options", tl("Options"), self.open_options_popup),
+            )
+        except tk.TclError:
+            pass
 
     def _on_cooldown_toggle(self, enabled):
         if not enabled:
@@ -511,7 +502,7 @@ class SeenCommandersGUI:
             add="+",
         )
     
-        self.window.grid_rowconfigure(1, weight=1)
+        self.window.grid_rowconfigure(2, weight=1)
         self.window.grid_columnconfigure(0, weight=1)
         self.window.grid_columnconfigure(1, weight=1)
         self.window.grid_columnconfigure(2, weight=1)
@@ -878,30 +869,14 @@ class SeenCommandersGUI:
         self.refresh_clickthrough()
 
     def _update_hide_button(self):
-        btn = self._hide_button
-        if btn is None:
-            return
-        try:
-            if not btn.winfo_exists():
-                return
-            mode = tl(self._HIDE_LABELS.get(self._hide_manual, "Detect"))
-            btn.config(text=tl("Hide from mouse: {MODE}").format(MODE=mode))
-        except tk.TclError:
-            pass
+        self._refresh_plugin_header()
 
     def refresh_language(self):
         """Show the language chosen in EDMC on windows that are already open."""
         # Settings were applied: re-read the date format on the next redraw.
         self._seen_text_memo = {}
-        for widget, text in (
-            (getattr(self, "_show_button", None), tl("Beep Beep")),
-            (getattr(self, "_options_button", None), tl("Options")),
-        ):
-            try:
-                if widget is not None and widget.winfo_exists():
-                    widget.configure(text=text)
-            except tk.TclError:
-                pass
+        self._refresh_plugin_header()
+        self._refresh_list_header()
         notice = getattr(self, "_options_notice", None)
         try:
             if notice is not None and notice.winfo_exists():
@@ -2310,8 +2285,15 @@ class SeenCommandersGUI:
 
 
         
+        opened_as = name_var.get()
+
         def save_popup_changes():
-            self.save_commanders([(cmdr_id, name_var.get(), sound_var.get().lower())])
+            name = name_var.get()
+            if name == opened_as:
+                # Not edited. The plugin may have named them while this was open.
+                row = history_inst.seen_data.get(cmdr_id)
+                name = (row.get("name") if isinstance(row, dict) else None) or name
+            self.save_commanders([(cmdr_id, name, sound_var.get().lower())])
             popup.destroy()
   
         options = []
@@ -2394,7 +2376,7 @@ class SeenCommandersGUI:
         sort_asc = config.get_config("sort_asc", False)
     
         if not hasattr(self, "tree") or not self.tree or not self.tree.winfo_exists() or self.tree.master != parent:
-            for attr in ["scrollbar", "tree", "header_frame"]:
+            for attr in ["scrollbar", "tree", "header_frame", "list_header"]:
                 if hasattr(self, attr) and getattr(self, attr) and getattr(self, attr).winfo_exists():
                     getattr(self, attr).destroy()
                     
@@ -2404,10 +2386,14 @@ class SeenCommandersGUI:
             style.configure("Beep.Treeview", rowheight=row_height)
     
             self.tree = ttk.Treeview(parent, columns=SEEN_COLUMNS, show="", style="Beep.Treeview")
-            self.tree.grid(row=1, column=0, columnspan=3, sticky="nsew")
+            self.tree.grid(row=2, column=0, columnspan=3, sticky="nsew")
+
+            self.list_header = look.Header(parent, tl("Seen Commanders"), "beep", slim=True)
+            self.list_header.grid(row=0, column=0, columnspan=4, sticky="ew", padx=4, pady=(4, 0))
+            self._refresh_list_header()
 
             self.header_frame = tk.Frame(parent, height=row_height + 6)
-            self.header_frame.grid(row=0, column=0, columnspan=3, sticky="ew")
+            self.header_frame.grid(row=1, column=0, columnspan=3, sticky="ew")
             self.header_frame.grid_propagate(False)
             self.header_frame.bind("<Button-3>", self._popup_column_menu)
             self.header_frame.bind("<Control-Button-1>", self._popup_column_menu)
@@ -2419,7 +2405,7 @@ class SeenCommandersGUI:
                     text=tl(_label),
                     anchor="e" if _col in NUMBER_COLUMNS else "w",
                     cursor="hand2",
-                    font=self._bold_font(),
+                    font=look.fonts(self.header_frame)["head"],
                     bd=0,
                     highlightthickness=0,
                     padx=0,
@@ -2450,9 +2436,9 @@ class SeenCommandersGUI:
 
             self.scrollbar = ThemedScrollbar(parent, command=self.tree.yview)
             self.tree.configure(yscroll=self.scrollbar.set)
-            self.scrollbar.grid(row=1, column=3, sticky="ns")
+            self.scrollbar.grid(row=2, column=3, sticky="ns")
 
-            parent.grid_rowconfigure(1, weight=1)
+            parent.grid_rowconfigure(2, weight=1)
             for col in range(3):
                 parent.grid_columnconfigure(col, weight=1)
 
@@ -2480,6 +2466,19 @@ class SeenCommandersGUI:
         self.sort_rows(sort_field, sort_asc)
 
         self.apply_edmc_theme_to_window(parent)
+
+    def _refresh_list_header(self):
+        """The band over the list: its name and Options."""
+        header = getattr(self, "list_header", None)
+        try:
+            if header is None or not header.winfo_exists():
+                return
+            header.set(
+                title=tl("Seen Commanders"),
+                buttons=(("options", tl("Options"), self.open_options_popup, ""),),
+            )
+        except tk.TclError:
+            pass
 
     def _bind_divider(self, divider, col):
         if divider.resizable:
@@ -2739,9 +2738,9 @@ class SeenCommandersGUI:
 
         notice = getattr(self, "_options_notice", None)
         pieces = (
-            (getattr(self, "header_frame", None), {"row": 0, "column": 0, "columnspan": 3, "sticky": "ew"}),
-            (getattr(self, "tree", None), {"row": 1, "column": 0, "columnspan": 3, "sticky": "nsew"}),
-            (getattr(self, "scrollbar", None), {"row": 1, "column": 3, "sticky": "ns"}),
+            (getattr(self, "header_frame", None), {"row": 1, "column": 0, "columnspan": 3, "sticky": "ew"}),
+            (getattr(self, "tree", None), {"row": 2, "column": 0, "columnspan": 3, "sticky": "nsew"}),
+            (getattr(self, "scrollbar", None), {"row": 2, "column": 3, "sticky": "ns"}),
         )
         if locked:
             editor = getattr(self, "_edit_popup", None)
@@ -2775,7 +2774,7 @@ class SeenCommandersGUI:
 
                 window.bind("<Configure>", fit_notice, add="+")
                 fit_notice()
-            notice.grid(row=0, column=0, rowspan=2, columnspan=4, sticky="nsew", padx=24, pady=24)
+            notice.grid(row=1, column=0, rowspan=2, columnspan=4, sticky="nsew", padx=24, pady=24)
             try:
                 self._theme_widget(notice, self._edmc_palette())
             except Exception:
@@ -2825,6 +2824,7 @@ class SeenCommandersGUI:
     def retheme(self):
         """Recolour what is open. EDMC's theme can change while it runs."""
         self._theme_seen = theming.edmc_colors()
+        self._refresh_plugin_header()
         for name, apply in (
             ("window", self.apply_edmc_theme_to_window),
             ("options_popup", self.apply_edmc_theme),
@@ -2862,6 +2862,9 @@ class SeenCommandersGUI:
             return
         if isinstance(widget, HeaderDivider):
             widget.apply_theme(palette)
+            return
+        if isinstance(widget, look.Header):
+            widget.refresh()
             return
         if isinstance(widget, ttk.Combobox):
             self._theme_combobox(widget, palette)
@@ -3315,12 +3318,14 @@ class SeenCommandersGUI:
         self._arrow_col = sort_field
         names = {col: tl(label) for col, label in COLUMN_LABELS}
         for col, label in labels.items():
-            text = names.get(col, col)
+            text = names.get(col, col).upper()
             if col == sort_field:
                 text += " \u25b2" if sort_asc else " \u25bc"
             try:
                 if label.cget("text") != text:
                     label.configure(text=text)
+                theming.set_role(label, "heading" if col == sort_field else "hint")
+                self._theme_widget(label, self._edmc_palette())
             except Exception:
                 pass
         if moved:
@@ -3466,7 +3471,7 @@ class SeenCommandersGUI:
     def refresh_gui(self):
         if not self.tree or not self.tree.winfo_exists():
             return
-        present = frozenset(cid for cid in history_inst.seen_data if history_inst.is_shown_present(cid))
+        present = frozenset(cid for cid in list(history_inst.seen_data) if history_inst.is_shown_present(cid))
         if present != getattr(self, "_sorted_present", None):
             self._sorted_present = present
             self.sort_rows(config.get_config("sort_field", "last_seen"), config.get_config("sort_asc", False))
@@ -3476,7 +3481,7 @@ class SeenCommandersGUI:
             self._cell_snapshot = snapshot
         self._refresh_unknown_names()
         changed = False
-        for cmdr_id, data in history_inst.seen_data.items():
+        for cmdr_id, data in list(history_inst.seen_data.items()):
             item_id = self.tree_items.get(cmdr_id)
             if not item_id:
                 continue
@@ -3522,11 +3527,23 @@ class SeenCommandersGUI:
             if not self.window or not self.window.winfo_exists():
                 return
 
+            try:
+                redraw()
+            except Exception:
+                # One bad pass must not stop the list from updating for good.
+                log.exception("Seen list refresh failed; trying again")
+
+            self._refresh_id = lifetime.note_after(
+                self.window,
+                self.window.after(self.presence_poll_ms, refresh),
+            )
+
+        def redraw():
             # Sightings reported by the history worker are drawn here, on the Tk thread.
             self._flush_gui_pending()
             # Presence changes (the Now group) show up on the short poll, so arrivals
             # appear right away. The full pass over every row stays on the slow timer.
-            present = frozenset(cid for cid in history_inst.seen_data if history_inst.is_shown_present(cid))
+            present = frozenset(cid for cid in list(history_inst.seen_data) if history_inst.is_shown_present(cid))
             now = time.monotonic()
             if theming.edmc_colors() != getattr(self, "_theme_seen", None):
                 self.retheme()
@@ -3536,11 +3553,6 @@ class SeenCommandersGUI:
             if present != getattr(self, "_sorted_present", None) or now - getattr(self, "_last_full_refresh", 0.0) >= self.refresh_interval / 1000:
                 self._last_full_refresh = now
                 self.refresh_gui()
-
-            self._refresh_id = lifetime.note_after(
-                self.window,
-                self.window.after(self.presence_poll_ms, refresh),
-            )
     
         refresh()
 
@@ -4194,7 +4206,7 @@ class SeenCommandersGUI:
     def add_section(self, frame, row, text):
         holder = tk.Frame(frame)
         holder.grid(row=row, column=0, columnspan=2, padx=5, pady=(6 if row == 0 else 20, 4), sticky="ew")
-        label = tk.Label(holder, text=text, anchor="w", justify="left", font=self._bold_font())
+        label = tk.Label(holder, text=text.upper(), anchor="w", justify="left", font=look.fonts(frame)["heading"])
         theming.set_role(label, "heading").pack(side="left")
         theming.set_role(tk.Frame(holder, height=1), "rule").pack(side="left", fill="x", expand=True, padx=(10, 8))
         return row + 1
