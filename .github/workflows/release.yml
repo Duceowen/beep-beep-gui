@@ -54,7 +54,7 @@ jobs:
       - name: Build release zip
         if: steps.check.outputs.exists == 'false'
         run: |
-          git archive --format=zip --prefix=beep-beep-gui/ -o "beep-beep-gui-${{ steps.version.outputs.version }}.zip" HEAD -- . ':(exclude).github' ':(exclude)tests' ':(exclude).project' ':(exclude).pydevproject'
+          git archive --format=zip --prefix=beep-beep-gui/ -o "beep-beep-gui-${{ steps.version.outputs.version }}.zip" HEAD -- . ':(exclude).github' ':(exclude)tests' ':(exclude)docs' ':(exclude).project' ':(exclude).pydevproject'
           cp "beep-beep-gui-${{ steps.version.outputs.version }}.zip" beep-beep-gui.zip
 
       - name: Create GitHub Release
