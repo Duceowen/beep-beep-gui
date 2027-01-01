@@ -27,7 +27,11 @@ import pvp_whois
 from gui import gui_inst
 from logutil import log
 import time
-from version import __version__  # noqa: F401
+from beep_updater import installed_version
+
+# EDMC's plugin registry reads __version__ from this module. Load it by path
+# so another plugin's ``version`` module cannot replace it.
+__version__ = installed_version()
 from i18n import tl
 from beep_beep_config import config
 import myNotebook as nb  # noqa

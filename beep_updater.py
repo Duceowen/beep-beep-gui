@@ -5,6 +5,7 @@ missing connection or a GitHub rate limit never stops the plugin. Installing
 asks first, writes into the folder this copy is running from, and leaves
 commander lists, settings, and custom sounds alone.
 """
+import importlib.util
 import json
 import os
 import re
@@ -49,11 +50,24 @@ def plugin_dir():
 
 
 def installed_version():
+    """Read this plugin's version.py by path.
+
+    EDMC puts every plugin on sys.path, so ``import version`` can return
+    another plugin's module that was imported first.
+    """
     try:
-        from version import __version__
-        return str(__version__)
+        path = os.path.join(plugin_dir(), "version.py")
+        spec = importlib.util.spec_from_file_location("_beep_beep_gui_version", path)
+        if spec is None or spec.loader is None:
+            return ""
+        module = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(module)
+        value = getattr(module, "__version__", None)
+        if isinstance(value, str) and value.strip():
+            return value.strip()
     except Exception:
-        return "0"
+        return ""
+    return ""
 
 
 def normalize_version(value):
@@ -232,7 +246,9 @@ def find_update(local_version=None, target_dir=None, fetch=None):
     if release.get("draft") or release.get("prerelease"):
         return None
     version = normalize_version(release.get("tag_name") or release.get("name") or "")
-    if not version or not is_newer(version, local_version):
+    local_version = normalize_version(local_version)
+    # A missing local version must not look older than every release.
+    if not version or not local_version or not is_newer(version, local_version):
         return None
     asset = zip_asset(release)
     if asset is None:
