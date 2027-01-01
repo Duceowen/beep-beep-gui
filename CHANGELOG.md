@@ -1,5 +1,9 @@
 # Changelog
 
+## Unreleased
+
+- Options, confirmations, file dialogs, and other plugin pop-ups stay in front of Seen Commanders while that list is kept above the game
+
 ## 1.1.48
 
 **New look**

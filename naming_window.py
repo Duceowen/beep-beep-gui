@@ -87,7 +87,11 @@ class NamingWindow:
         win = self.window
         self.gui._move_popup(win, x, y)
         win.deiconify()
-        win.lift()
+        raise_in_front = getattr(self.gui, "_raise_in_front", None)
+        if callable(raise_in_front):
+            raise_in_front(win, self.gui.window)
+        else:
+            win.lift()
         win.after(80, self.focus_next)
 
     # -- rows ---------------------------------------------------------------
