@@ -40,6 +40,10 @@ Want everything at once? Get the **[EDMC Megapack](https://github.com/Duceowen/E
 
 ## What's new
 
+### 1.1.50
+
+- The update check reads this plugin's own version, so 1.1.49 no longer offers itself as an update when another plugin has already loaded a module named version
+
 ### 1.1.49
 
 - When EDMC starts, Beep Beep checks GitHub for a newer release, asks before installing, and leaves your sounds and commander list in place

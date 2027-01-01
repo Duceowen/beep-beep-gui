@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 1.1.50
 
 - The update check now reads this plugin's own version.py, so another plugin's version module cannot make 1.1.49 offer itself as an update
 

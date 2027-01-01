@@ -137,8 +137,8 @@ class OwnVersionFile(unittest.TestCase):
                 sys.modules["version"] = previous
 
         self.addCleanup(restore)
-        self.assertEqual(updater.installed_version(), "1.1.49")
-        payload = json.dumps(_release(tag="v1.1.49"))
+        self.assertEqual(updater.installed_version(), "1.1.50")
+        payload = json.dumps(_release(tag="v1.1.50"))
         self.assertIsNone(
             updater.find_update(updater.installed_version(), "/plugin", fetch=lambda url, timeout: payload)
         )
