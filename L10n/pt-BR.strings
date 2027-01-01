@@ -554,3 +554,27 @@
 
 /* FSD ready */
 "FSD ready" = "FSD pronto";
+
+/* New Beep Beep update available! ({VERSION}) */
+"New Beep Beep update available! ({VERSION})" = "Nova atualização do Beep Beep disponível! ({VERSION})";
+
+/* If you choose to install it, EDMC will close so the update can take effect. */
+"If you choose to install it, EDMC will close so the update can take effect." = "Se você instalar, o EDMC será fechado para a atualização valer.";
+
+/* Install? */
+"Install?" = "Instalar?";
+
+/* Install */
+"Install" = "Instalar";
+
+/* Not now */
+"Not now" = "Agora não";
+
+/* Downloading and installing update, please wait… */
+"Downloading and installing update, please wait…" = "Baixando e instalando a atualização, aguarde…";
+
+/* Update failed. Check the EDMC log for details. */
+"Update failed. Check the EDMC log for details." = "A atualização falhou. Veja o log do EDMC para detalhes.";
+
+/* Update installed. EDMC will now close. */
+"Update installed. EDMC will now close." = "Atualização instalada. O EDMC será fechado agora.";

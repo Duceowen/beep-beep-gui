@@ -554,3 +554,27 @@
 
 /* FSD ready */
 "FSD ready" = "FSD 준비 완료";
+
+/* New Beep Beep update available! ({VERSION}) */
+"New Beep Beep update available! ({VERSION})" = "새 Beep Beep 업데이트가 있습니다! ({VERSION})";
+
+/* If you choose to install it, EDMC will close so the update can take effect. */
+"If you choose to install it, EDMC will close so the update can take effect." = "설치하면 업데이트가 적용되도록 EDMC가 종료됩니다.";
+
+/* Install? */
+"Install?" = "설치할까요?";
+
+/* Install */
+"Install" = "설치";
+
+/* Not now */
+"Not now" = "나중에";
+
+/* Downloading and installing update, please wait… */
+"Downloading and installing update, please wait…" = "업데이트를 내려받아 설치하는 중입니다. 잠시만 기다려 주세요…";
+
+/* Update failed. Check the EDMC log for details. */
+"Update failed. Check the EDMC log for details." = "업데이트에 실패했습니다. 자세한 내용은 EDMC 로그를 확인하세요.";
+
+/* Update installed. EDMC will now close. */
+"Update installed. EDMC will now close." = "업데이트를 설치했습니다. 이제 EDMC가 종료됩니다.";

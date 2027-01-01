@@ -162,7 +162,14 @@ def plugin_start3(plugin_dir):
 def plugin_app(parent):
     # EDMC grids this widget into the main window. The parent frame is
     # EDMC's own row; return the button bar that belongs inside it.
-    return gui_inst.build_plugin_button(parent)
+    frame = gui_inst.build_plugin_button(parent)
+    try:
+        from beep_updater import check_for_update
+        check_for_update(parent)
+    except Exception:
+        # A failed update check must never stop the plugin from loading.
+        pass
+    return frame
 
 
 def journal_entry(cmdrname: str, is_beta: bool, system: str, station: str, entry: dict, state: dict) -> None:

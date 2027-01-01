@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- When EDMC starts, Beep Beep can offer a newer GitHub release, install it after you confirm, and leave your sounds and commander list in place
 - Options, confirmations, file dialogs, and other plugin pop-ups stay in front of Seen Commanders while that list is kept above the game
 
 ## 1.1.48
