@@ -40,6 +40,11 @@ Want everything at once? Get the **[EDMC Megapack](https://github.com/Duceowen/E
 
 ## What's new
 
+### 1.1.49
+
+- When EDMC starts, Beep Beep checks GitHub for a newer release, asks before installing, and leaves your sounds and commander list in place
+- Options, confirmations, file dialogs, and other plugin pop-ups stay in front of Seen Commanders while that list is kept above the game
+
 ### 1.1.48
 
 **New look**
