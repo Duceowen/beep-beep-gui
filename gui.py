@@ -118,6 +118,18 @@ def set_always_on_top(window, enabled, lift=True):
         pass
 
 
+def window_is_topmost(window):
+    """True when Tk currently has this window in the always-on-top band."""
+    if window is None:
+        return False
+    try:
+        if not window.winfo_exists():
+            return False
+        return bool(window.wm_attributes("-topmost"))
+    except Exception:
+        return False
+
+
 def show_without_activate(window):
     """Map a withdrawn window without taking the game's keyboard focus."""
     foreground = None
@@ -493,12 +505,12 @@ class SeenCommandersGUI:
         )
         self.window.bind(
             "<Map>",
-            lambda _event: self._apply_topmost(),
+            lambda _event: self._on_seen_window_raised(),
             add="+",
         )
         self.window.bind(
             "<FocusIn>",
-            lambda _event: self._apply_topmost(),
+            lambda _event: self._on_seen_window_raised(),
             add="+",
         )
     
@@ -522,7 +534,7 @@ class SeenCommandersGUI:
         self.apply_seen_opacity()
         self.refresh_clickthrough()
         self._apply_scanner_visibility()
-        self.window.after(150, self._apply_topmost)
+        self.window.after(150, self._on_seen_window_raised)
         self.window.after(150, self.apply_seen_opacity)
         self._sync_seen_list_with_options()
 
@@ -538,9 +550,143 @@ class SeenCommandersGUI:
             return
         enabled = bool(config.get_config("stay_on_top", False))
         lift = not getattr(self, "_scanner_restoring", False)
+        # Re-lifting Seen Commanders while Options or a confirmation is open
+        # puts that dialog back behind the always-on-top list.
+        if lift and win is getattr(self, "window", None) and self._has_open_dialog():
+            lift = False
         set_always_on_top(win, enabled, lift=lift)
         self._schedule_topmost(win, enabled)
         lifetime.reown(win)
+
+    def _on_seen_window_raised(self):
+        """Keep stay-on-top, then put any open plugin dialog back in front."""
+        self._apply_topmost()
+        self._raise_open_dialogs()
+
+    def _stacked_windows(self):
+        windows = getattr(self, "_open_stack", None)
+        if windows is None:
+            self._open_stack = []
+            windows = self._open_stack
+        alive = []
+        for win in windows:
+            try:
+                if win is not None and win.winfo_exists():
+                    alive.append(win)
+            except Exception:
+                continue
+        self._open_stack = alive
+        return alive
+
+    def _has_open_dialog(self):
+        seen = getattr(self, "window", None)
+        for win in self._stacked_windows():
+            if win is seen:
+                continue
+            try:
+                if win.winfo_viewable():
+                    return True
+            except Exception:
+                continue
+        return False
+
+    def _needs_topmost_band(self, window=None, owner=None):
+        """True when a dialog must stay topmost to sit above its launcher.
+
+        Seen Commanders can be topmost while Options is owned by EDMC, which
+        is not. Checking only the immediate owner drops Options, and every
+        confirmation it opens, behind the list.
+        """
+        # Do not read ``window`` itself: _raise_in_front briefly sets
+        # -topmost to get above the focused window, and a retry must not
+        # treat that flash as a reason to stay in the topmost band.
+        if bool(config.get_config("stay_on_top", False)):
+            return True
+        for candidate in (
+            owner,
+            getattr(self, "window", None),
+            getattr(self, "options_popup", None),
+        ):
+            if candidate is window:
+                continue
+            if window_is_topmost(candidate):
+                return True
+        return False
+
+    def _raise_open_dialogs(self):
+        seen = getattr(self, "window", None)
+        for win in self._stacked_windows():
+            if win is seen:
+                continue
+            try:
+                if not win.winfo_viewable():
+                    continue
+            except Exception:
+                continue
+            owner = None
+            try:
+                owner = win.master
+            except Exception:
+                owner = None
+            self._raise_in_front(win, owner)
+
+    def _raise_mapped_toplevels(self, host):
+        """Lift message boxes and file dialogs that Tk maps under ``host``."""
+        if host is None:
+            return
+        try:
+            root = host.winfo_toplevel()
+        except Exception:
+            root = host
+        seen = set()
+        stack = [root, host]
+        while stack:
+            widget = stack.pop()
+            marker = id(widget)
+            if marker in seen:
+                continue
+            seen.add(marker)
+            try:
+                children = widget.winfo_children()
+            except Exception:
+                continue
+            for child in children:
+                stack.append(child)
+                if not isinstance(child, tk.Toplevel):
+                    continue
+                try:
+                    if not child.winfo_exists() or not child.winfo_viewable():
+                        continue
+                    owner = child.master
+                    if self._needs_topmost_band(child, owner) or self._needs_topmost_band(host, owner):
+                        child.wm_attributes("-topmost", True)
+                    child.lift()
+                except Exception:
+                    continue
+
+    def _show_messagebox(self, func, title, message, parent):
+        """Show a Tk message box in front of the window that asked for it."""
+        host = parent
+        if host is not None:
+            try:
+                host.after(1, lambda: self._raise_mapped_toplevels(host))
+                host.after(40, lambda: self._raise_mapped_toplevels(host))
+                host.after(120, lambda: self._raise_mapped_toplevels(host))
+            except Exception:
+                pass
+        return func(title, message, parent=host)
+
+    def _ask_open_filename(self, parent, **kwargs):
+        """Open a file dialog in front of the window that asked for it."""
+        if parent is not None:
+            try:
+                parent.after(1, lambda: self._raise_mapped_toplevels(parent))
+                parent.after(40, lambda: self._raise_mapped_toplevels(parent))
+            except Exception:
+                pass
+        from tkinter import filedialog
+        kwargs["parent"] = parent
+        return filedialog.askopenfilename(**kwargs)
 
     def _schedule_topmost(self, win, enabled):
         """Reassert the X11 above flag while the window is visible.
@@ -595,6 +741,10 @@ class SeenCommandersGUI:
         if host is not None:
             lifetime.set_host(host)
         lifetime.track(window, on_close=on_close, own=own)
+        stacked = self._stacked_windows()
+        if window not in stacked:
+            stacked.append(window)
+            self._open_stack = stacked
 
     def shutdown(self):
         """Close every plugin window and cancel its scheduled callbacks.
@@ -659,13 +809,7 @@ class SeenCommandersGUI:
                     return
                 window.update_idletasks()
                 window.deiconify()
-                keep = False
-                if owner is not None:
-                    try:
-                        if owner.winfo_exists():
-                            keep = bool(owner.wm_attributes("-topmost"))
-                    except tk.TclError:
-                        keep = False
+                keep = self._needs_topmost_band(window, owner)
                 # Lift only. Forcing the foreground makes this window the
                 # process main window, so an external close never reaches EDMC.
                 window.wm_attributes("-topmost", True)
@@ -682,7 +826,11 @@ class SeenCommandersGUI:
 
     def _on_topmost_toggle(self, value):
         self._apply_topmost()
-        self._apply_topmost(getattr(self, "options_popup", None))
+        for win in self._stacked_windows():
+            if win is getattr(self, "window", None):
+                continue
+            self._apply_topmost(win)
+        self._raise_open_dialogs()
 
     # ------------------------------------------------------------------ #
     # Hide from mouse (click-through)
@@ -1580,7 +1728,7 @@ class SeenCommandersGUI:
         popup.overrideredirect(True)
         popup.configure(background=palette["border"], highlightthickness=0, bd=0)
         try:
-            popup.attributes("-topmost", bool(self.window.attributes("-topmost")))
+            popup.attributes("-topmost", window_is_topmost(self.window))
         except Exception:
             pass
         inner = tk.Frame(popup, background=palette["background"], highlightthickness=0, bd=0)
@@ -1592,7 +1740,7 @@ class SeenCommandersGUI:
         x, y = self._pointer_root(event)
         x, y = self._move_popup(popup, x, y)
         popup.deiconify()
-        popup.lift()
+        self._raise_in_front(popup, self.window)
         if not getattr(self, "_column_menu_bound", False):
             self.window.bind_all("<Button-1>", self._dismiss_column_menu, add="+")
             self._column_menu_bound = True
@@ -1927,7 +2075,7 @@ class SeenCommandersGUI:
         popup.withdraw()
         popup.overrideredirect(True)
         try:
-            popup.attributes("-topmost", True)
+            popup.attributes("-topmost", window_is_topmost(self.window))
         except Exception:
             pass
         bg = palette["background"]
@@ -2040,7 +2188,7 @@ class SeenCommandersGUI:
         x, y = self._pointer_root(event)
         x, y = self._move_popup(popup, x, y)
         popup.deiconify()
-        popup.lift()
+        self._raise_in_front(popup, self.window)
         if not getattr(self, "_beep_mark_menu_bound", False):
             self.window.bind_all("<Button-1>", self._dismiss_beep_mark_menu, add="+")
             self._beep_mark_menu_bound = True
@@ -2109,24 +2257,26 @@ class SeenCommandersGUI:
         cmdr_id = str(cmdr_id)
         info = history_inst.seen_data.get(cmdr_id)
         name = info.get("name", cmdr_id) if isinstance(info, dict) else cmdr_id
-        answer = messagebox.askyesno(
+        answer = self._show_messagebox(
+            messagebox.askyesno,
             tl("Remove commander"),
             tl(
                 "Remove {NAME} (id {ID}) from the seen list?{CR}{CR}"
                 "Only a backup restore brings it back. If the game still lists this commander, "
                 "they will reappear as a new row when next seen."
             ).format(NAME=name, ID=cmdr_id),
-            parent=self.window,
+            self.window,
         )
         if not answer:
             return
         try:
             history_inst.remove_commander(cmdr_id)
         except Exception as err:
-            messagebox.showerror(
+            self._show_messagebox(
+                messagebox.showerror,
                 tl("Remove commander"),
                 tl("Could not remove: {ERROR}").format(ERROR=shown_error(err)),
-                parent=self.window,
+                self.window,
             )
             return
         self._remove_tree_row(cmdr_id)
@@ -2686,6 +2836,7 @@ class SeenCommandersGUI:
             if existing is not None and existing.winfo_exists():
                 existing.lift()
                 existing.focus_set()
+                self._raise_in_front(existing, existing.master)
                 self._set_seen_list_locked(True)
                 return
         except Exception:
@@ -4348,9 +4499,8 @@ class SeenCommandersGUI:
         self._raise_in_front(dialog, parent)
 
     def import_seen_names(self, parent):
-        from tkinter import filedialog
-        path = filedialog.askopenfilename(
-            parent=parent,
+        path = self._ask_open_filename(
+            parent,
             title=tl("Import commander names from another seen_commanders.json"),
             filetypes=[(tl("Seen commanders list"), "*.json"), (tl("All files"), "*.*")],
         )
