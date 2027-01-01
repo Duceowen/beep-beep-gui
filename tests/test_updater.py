@@ -9,6 +9,7 @@ import sys
 import tempfile
 import threading
 import time
+import types
 import unittest
 import zipfile
 from unittest import mock
@@ -111,6 +112,36 @@ class FindUpdate(unittest.TestCase):
     def test_missing_zip_asset_is_not_an_update(self):
         payload = json.dumps(_release(assets=[{"name": "notes.txt", "browser_download_url": "https://example.test/notes.txt"}]))
         self.assertIsNone(updater.find_update("1.0.0", "/plugin", fetch=lambda url, timeout: payload))
+
+    def test_same_release_is_not_offered(self):
+        payload = json.dumps(_release(tag="v1.1.49"))
+        self.assertIsNone(updater.find_update("1.1.49", "/plugin", fetch=lambda url, timeout: payload))
+        self.assertIsNone(updater.find_update("v1.1.49", "/plugin", fetch=lambda url, timeout: payload))
+
+    def test_missing_local_version_is_not_offered(self):
+        payload = json.dumps(_release(tag="v1.1.50"))
+        self.assertIsNone(updater.find_update("", "/plugin", fetch=lambda url, timeout: payload))
+
+
+class OwnVersionFile(unittest.TestCase):
+    def test_reads_this_plugin_version_when_another_version_module_is_loaded(self):
+        foreign = types.ModuleType("version")
+        foreign.__version__ = "0.0.1"
+        previous = sys.modules.get("version")
+        sys.modules["version"] = foreign
+
+        def restore():
+            if previous is None:
+                sys.modules.pop("version", None)
+            else:
+                sys.modules["version"] = previous
+
+        self.addCleanup(restore)
+        self.assertEqual(updater.installed_version(), "1.1.49")
+        payload = json.dumps(_release(tag="v1.1.49"))
+        self.assertIsNone(
+            updater.find_update(updater.installed_version(), "/plugin", fetch=lambda url, timeout: payload)
+        )
 
 
 class InstallArchive(unittest.TestCase):

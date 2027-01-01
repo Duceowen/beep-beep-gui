@@ -1,5 +1,9 @@
 # Changelog
 
+## Unreleased
+
+- The update check now reads this plugin's own version.py, so another plugin's version module cannot make 1.1.49 offer itself as an update
+
 ## 1.1.49
 
 - When EDMC starts, Beep Beep can offer a newer GitHub release, install it after you confirm, and leave your sounds and commander list in place
