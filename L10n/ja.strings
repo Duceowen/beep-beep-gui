@@ -554,3 +554,27 @@
 
 /* FSD ready */
 "FSD ready" = "FSD準備完了";
+
+/* New Beep Beep update available! ({VERSION}) */
+"New Beep Beep update available! ({VERSION})" = "Beep Beep の新しい更新があります！ ({VERSION})";
+
+/* If you choose to install it, EDMC will close so the update can take effect. */
+"If you choose to install it, EDMC will close so the update can take effect." = "インストールすると、更新を反映するため EDMC が終了します。";
+
+/* Install? */
+"Install?" = "インストールしますか？";
+
+/* Install */
+"Install" = "インストール";
+
+/* Not now */
+"Not now" = "後で";
+
+/* Downloading and installing update, please wait… */
+"Downloading and installing update, please wait…" = "更新をダウンロードしてインストールしています。しばらくお待ちください…";
+
+/* Update failed. Check the EDMC log for details. */
+"Update failed. Check the EDMC log for details." = "更新に失敗しました。詳細は EDMC のログを確認してください。";
+
+/* Update installed. EDMC will now close. */
+"Update installed. EDMC will now close." = "更新をインストールしました。EDMC を終了します。";

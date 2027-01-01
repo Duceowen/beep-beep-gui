@@ -554,3 +554,27 @@
 
 /* FSD ready */
 "FSD ready" = "FSD připraven";
+
+/* New Beep Beep update available! ({VERSION}) */
+"New Beep Beep update available! ({VERSION})" = "Je dostupná nová aktualizace Beep Beep! ({VERSION})";
+
+/* If you choose to install it, EDMC will close so the update can take effect. */
+"If you choose to install it, EDMC will close so the update can take effect." = "Pokud ji nainstalujete, EDMC se zavře, aby se aktualizace projevila.";
+
+/* Install? */
+"Install?" = "Nainstalovat?";
+
+/* Install */
+"Install" = "Nainstalovat";
+
+/* Not now */
+"Not now" = "Teď ne";
+
+/* Downloading and installing update, please wait… */
+"Downloading and installing update, please wait…" = "Stahování a instalace aktualizace, čekejte prosím…";
+
+/* Update failed. Check the EDMC log for details. */
+"Update failed. Check the EDMC log for details." = "Aktualizace se nezdařila. Podrobnosti jsou v záznamu EDMC.";
+
+/* Update installed. EDMC will now close. */
+"Update installed. EDMC will now close." = "Aktualizace nainstalována. EDMC se nyní zavře.";

@@ -554,3 +554,27 @@
 
 /* FSD ready */
 "FSD ready" = "FSD готов";
+
+/* New Beep Beep update available! ({VERSION}) */
+"New Beep Beep update available! ({VERSION})" = "Доступно новое обновление Beep Beep! ({VERSION})";
+
+/* If you choose to install it, EDMC will close so the update can take effect. */
+"If you choose to install it, EDMC will close so the update can take effect." = "Если установить его, EDMC закроется, чтобы обновление вступило в силу.";
+
+/* Install? */
+"Install?" = "Установить?";
+
+/* Install */
+"Install" = "Установить";
+
+/* Not now */
+"Not now" = "Не сейчас";
+
+/* Downloading and installing update, please wait… */
+"Downloading and installing update, please wait…" = "Загрузка и установка обновления, подождите…";
+
+/* Update failed. Check the EDMC log for details. */
+"Update failed. Check the EDMC log for details." = "Не удалось установить обновление. Подробности есть в журнале EDMC.";
+
+/* Update installed. EDMC will now close. */
+"Update installed. EDMC will now close." = "Обновление установлено. EDMC сейчас закроется.";

@@ -19,6 +19,8 @@ Plays a sound when commanders show up near you in Elite Dangerous, and remembers
 
 Your sounds and commander list are not in the zip, so an update leaves them alone.
 
+After that, Beep Beep checks GitHub when EDMC starts and offers a newer release if one is out. It asks before installing, then closes EDMC so you can start it again. A failed check stays quiet and does not interrupt the plugin.
+
 Want everything at once? Get the **[EDMC Megapack](https://github.com/Duceowen/EDMC-Megapack)**: this plugin and four more in one download.
 
 ## What you get

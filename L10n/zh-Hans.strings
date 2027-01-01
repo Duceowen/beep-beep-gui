@@ -554,3 +554,27 @@
 
 /* FSD ready */
 "FSD ready" = "FSD 就绪";
+
+/* New Beep Beep update available! ({VERSION}) */
+"New Beep Beep update available! ({VERSION})" = "有新的 Beep Beep 更新！({VERSION})";
+
+/* If you choose to install it, EDMC will close so the update can take effect. */
+"If you choose to install it, EDMC will close so the update can take effect." = "如果选择安装，EDMC 将关闭以使更新生效。";
+
+/* Install? */
+"Install?" = "要安装吗？";
+
+/* Install */
+"Install" = "安装";
+
+/* Not now */
+"Not now" = "稍后";
+
+/* Downloading and installing update, please wait… */
+"Downloading and installing update, please wait…" = "正在下载并安装更新，请稍候…";
+
+/* Update failed. Check the EDMC log for details. */
+"Update failed. Check the EDMC log for details." = "更新失败。详情请查看 EDMC 日志。";
+
+/* Update installed. EDMC will now close. */
+"Update installed. EDMC will now close." = "更新已安装。EDMC 即将关闭。";
