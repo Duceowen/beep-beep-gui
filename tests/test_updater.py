@@ -266,5 +266,46 @@ class LiveReleaseZip(unittest.TestCase):
             self.assertEqual(_read(os.path.join(plugin, "version.py")).strip(), '__version__ = "1.1.48"')
 
 
+class UpdaterPromptStack(unittest.TestCase):
+    def test_prompt_stays_topmost_above_an_always_on_top_window(self):
+        try:
+            import tkinter as tk
+            root = tk.Tk()
+        except Exception as err:
+            self.skipTest(str(err))
+        self.addCleanup(root.destroy)
+        root.geometry("360x220+30+30")
+        seen = tk.Toplevel(root)
+        seen.geometry("240x160+60+60")
+        seen.deiconify()
+        seen.wm_attributes("-topmost", True)
+        prompt = tk.Toplevel(root)
+        prompt.geometry("220x140+90+90")
+        prompt.transient(root)
+        prompt.deiconify()
+        root.update()
+        updater._raise_above_topmost(prompt, root)
+        root.update()
+        self.assertTrue(bool(prompt.wm_attributes("-topmost")))
+        order = list(root.tk.call("wm", "stackorder", root._w))
+        self.assertGreater(order.index(str(prompt)), order.index(str(seen)))
+
+    def test_prompt_does_not_stay_topmost_when_nothing_else_is(self):
+        try:
+            import tkinter as tk
+            root = tk.Tk()
+        except Exception as err:
+            self.skipTest(str(err))
+        self.addCleanup(root.destroy)
+        root.geometry("300x180+30+30")
+        prompt = tk.Toplevel(root)
+        prompt.geometry("200x120+50+50")
+        prompt.deiconify()
+        root.update()
+        updater._raise_above_topmost(prompt, root)
+        root.update()
+        self.assertFalse(bool(prompt.wm_attributes("-topmost")))
+
+
 if __name__ == "__main__":
     unittest.main()

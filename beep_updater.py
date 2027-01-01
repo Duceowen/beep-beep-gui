@@ -485,6 +485,7 @@ def _offer(parent, update):
         padx=24,
         pady=16,
     ).pack()
+    _raise_soon(waiting, parent)
     try:
         waiting.grab_set()
     except Exception:
@@ -502,19 +503,21 @@ def _offer(parent, update):
         if error:
             _log("info", "Beep Beep update failed: %s", error)
             try:
-                messagebox.showerror(
+                _show_messagebox(
+                    messagebox.showerror,
                     tl("Beep Beep"),
                     tl("Update failed. Check the EDMC log for details."),
-                    parent=parent,
+                    parent,
                 )
             except Exception:
                 pass
             return
         try:
-            messagebox.showinfo(
+            _show_messagebox(
+                messagebox.showinfo,
                 tl("Beep Beep"),
                 tl("Update installed. EDMC will now close."),
-                parent=parent,
+                parent,
             )
         except Exception:
             pass
@@ -549,6 +552,7 @@ def _ask_install(parent, update):
     window.title(tl("Beep Beep"))
     window.transient(parent.winfo_toplevel())
     window.resizable(True, True)
+    _raise_soon(window, parent)
 
     header = tl("New Beep Beep update available! ({VERSION})", VERSION=update.version)
     hint = tl("If you choose to install it, EDMC will close so the update can take effect.")
@@ -589,6 +593,116 @@ def _ask_install(parent, update):
         pass
     parent.wait_window(window)
     return result["install"]
+
+
+def _window_is_topmost(window):
+    if window is None:
+        return False
+    try:
+        if not window.winfo_exists():
+            return False
+        return bool(window.wm_attributes("-topmost"))
+    except Exception:
+        return False
+
+
+def _app_has_topmost(widget, ignore=None):
+    """True when any mapped window in this Tk app is always-on-top."""
+    if widget is None:
+        return False
+    try:
+        root = widget._root()
+    except Exception:
+        root = widget
+    stack = [root]
+    seen = set()
+    while stack:
+        current = stack.pop()
+        marker = id(current)
+        if marker in seen:
+            continue
+        seen.add(marker)
+        if current is ignore:
+            try:
+                stack.extend(current.winfo_children())
+            except Exception:
+                pass
+            continue
+        if _window_is_topmost(current):
+            try:
+                if current.winfo_viewable():
+                    return True
+            except Exception:
+                return True
+        try:
+            stack.extend(current.winfo_children())
+        except Exception:
+            continue
+    return False
+
+
+def _raise_above_topmost(window, owner=None):
+    """Keep an updater window in front of EDMC and any always-on-top plugin window."""
+    if window is None:
+        return
+    try:
+        if not window.winfo_exists():
+            return
+        keep = _app_has_topmost(owner or window, ignore=window)
+        window.wm_attributes("-topmost", True)
+        window.lift()
+        if not keep:
+            window.wm_attributes("-topmost", False)
+            window.lift()
+    except Exception:
+        pass
+
+
+def _raise_soon(window, owner=None):
+    _raise_above_topmost(window, owner)
+    try:
+        window.after(40, lambda: _raise_above_topmost(window, owner))
+        window.after(120, lambda: _raise_above_topmost(window, owner))
+    except Exception:
+        pass
+
+
+def _show_messagebox(func, title, message, parent):
+    if parent is not None:
+        try:
+            parent.after(1, lambda: _raise_mapped_dialogs(parent))
+            parent.after(40, lambda: _raise_mapped_dialogs(parent))
+            parent.after(120, lambda: _raise_mapped_dialogs(parent))
+        except Exception:
+            pass
+    return func(title, message, parent=parent)
+
+
+def _raise_mapped_dialogs(host):
+    import tkinter as tk
+
+    if host is None:
+        return
+    try:
+        root = host.winfo_toplevel()
+    except Exception:
+        root = host
+    stack = [root, host]
+    seen = set()
+    while stack:
+        current = stack.pop()
+        marker = id(current)
+        if marker in seen:
+            continue
+        seen.add(marker)
+        try:
+            children = current.winfo_children()
+        except Exception:
+            continue
+        for child in children:
+            stack.append(child)
+            if isinstance(child, tk.Toplevel):
+                _raise_above_topmost(child, host)
 
 
 def reset_for_tests():
